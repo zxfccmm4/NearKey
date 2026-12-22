@@ -386,6 +386,10 @@ pub fn threshold_zone_bar(
 
     if let Some(rssi) = current_rssi {
         let dot_f = norm(rssi).clamp(0.02, 0.98);
+        let lead = NSView::new(mtm);
+        lead.setTranslatesAutoresizingMaskIntoConstraints(false);
+        bar.addSubview(&lead);
+
         let dot = NSView::new(mtm);
         dot.setTranslatesAutoresizingMaskIntoConstraints(false);
         dot.setWantsLayer(true);
@@ -402,10 +406,14 @@ pub fn threshold_zone_bar(
         bar.addSubview(&dot);
         let _ = NSLayoutConstraint::activateConstraints(
             &objc2_foundation::NSArray::from_retained_slice(&[
+                lead.leadingAnchor().constraintEqualToAnchor(&bar.leadingAnchor()),
+                lead.topAnchor().constraintEqualToAnchor(&bar.topAnchor()),
+                lead.bottomAnchor().constraintEqualToAnchor(&bar.bottomAnchor()),
+                mul_constraint(&lead.widthAnchor(), &bar.widthAnchor(), dot_f),
                 eq_const(&dot.widthAnchor(), 10.0),
                 eq_const(&dot.heightAnchor(), 10.0),
                 dot.centerYAnchor().constraintEqualToAnchor(&bar.centerYAnchor()),
-                mul_constraint(&dot.centerXAnchor(), &bar.trailingAnchor(), dot_f),
+                dot.centerXAnchor().constraintEqualToAnchor(&lead.trailingAnchor()),
             ]),
         );
     }
