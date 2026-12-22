@@ -1,13 +1,14 @@
 //! macOS System Settings–style native AppKit components.
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{class, define_class, msg_send, MainThreadOnly};
 use objc2_app_kit::{
     NSBezelStyle, NSButton, NSColor, NSFont, NSImage, NSImageSymbolConfiguration, NSImageView,
     NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation, NSLineBreakMode,
     NSSecureTextField, NSStackView, NSSwitch, NSTextAlignment, NSTextField,
-    NSUserInterfaceLayoutOrientation, NSView,
+    NSUserInterfaceLayoutOrientation, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView,
 };
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSString};
 
@@ -243,7 +244,7 @@ pub fn separator(mtm: MainThreadMarker) -> Retained<NSView> {
     v.setTranslatesAutoresizingMaskIntoConstraints(false);
     v.setWantsLayer(true);
     if let Some(layer) = v.layer() {
-        let color = with_alpha(&NSColor::separatorColor(), 0.5);
+        let color = with_alpha(&NSColor::separatorColor(), 0.22);
         layer.setBackgroundColor(Some(&color.CGColor()));
     }
     let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
@@ -292,31 +293,79 @@ pub fn secure_field(mtm: MainThreadMarker, placeholder: &str) -> Retained<NSSecu
 /// System Settings–style grouped white/elevated box with subtle hairline border.
 /// Returns `(card_view, content_stack)` where `content_stack` uses 0 spacing so
 /// callers insert `separator()` between uniform padded `form_row`s.
-pub fn grouped_card(mtm: MainThreadMarker) -> (Retained<NSView>, Retained<NSStackView>) {
-    let container = NSView::new(mtm);
-    container.setTranslatesAutoresizingMaskIntoConstraints(false);
-    container.setWantsLayer(true);
-    if let Some(layer) = container.layer() {
+/// Full-window translucent backdrop matching macOS 26 Tahoe aesthetic.
+pub fn glass_window_backdrop(mtm: MainThreadMarker) -> Retained<NSVisualEffectView> {
+    let v = NSVisualEffectView::new(mtm);
+    v.setTranslatesAutoresizingMaskIntoConstraints(false);
+    v.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+    v.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    v.setState(NSVisualEffectState::Active);
+    v
+}
+
+/// Creates a macOS 26 Liquid Glass container (`NSGlassEffectView` on macOS 26+,
+/// falling back cleanly to a subtle frosted card on macOS 14–15).
+pub fn liquid_glass_surface(mtm: MainThreadMarker, corner_radius: f64) -> Retained<NSView> {
+    if let Some(cls) = AnyClass::get(c"NSGlassEffectView") {
+        let view: Retained<NSView> = unsafe {
+            let obj: *mut AnyObject = msg_send![cls, alloc];
+            let raw: *mut NSView = msg_send![obj, init];
+            Retained::from_raw(raw).expect("NSGlassEffectView init")
+        };
+        view.setTranslatesAutoresizingMaskIntoConstraints(false);
         unsafe {
-            let _: () = msg_send![&*layer, setCornerRadius: 12.0_f64];
+            let _: () = msg_send![&*view, setCornerRadius: corner_radius];
+            let _: () = msg_send![&*view, setStyle: 0_isize]; // NSGlassEffectViewStyleRegular
+        }
+        return view;
+    }
+
+    let fallback = NSVisualEffectView::new(mtm);
+    fallback.setTranslatesAutoresizingMaskIntoConstraints(false);
+    fallback.setMaterial(NSVisualEffectMaterial::Popover);
+    fallback.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+    fallback.setState(NSVisualEffectState::Active);
+    fallback.setWantsLayer(true);
+    if let Some(layer) = fallback.layer() {
+        unsafe {
+            let _: () = msg_send![&*layer, setCornerRadius: corner_radius];
+            let _: () = msg_send![&*layer, setMasksToBounds: true];
             let _: () = msg_send![&*layer, setBorderWidth: 0.5_f64];
-            let bg = NSColor::controlBackgroundColor();
-            let border = with_alpha(&NSColor::separatorColor(), 0.28);
-            layer.setBackgroundColor(Some(&bg.CGColor()));
+            let border = with_alpha(&NSColor::whiteColor(), 0.25);
             layer.setBorderColor(Some(&border.CGColor()));
         }
     }
+    unsafe { Retained::cast_unchecked::<NSView>(fallback) }
+}
 
-    let inner = vstack(mtm, 0.0);
-    container.addSubview(&inner);
+/// Wraps a `content` view inside a macOS 26 Liquid Glass surface via `contentView`.
+pub fn set_glass_content(surface: &NSView, content: &NSView) {
+    if AnyClass::get(c"NSGlassEffectView").is_some() {
+        let is_glass: bool = unsafe {
+            msg_send![surface, isKindOfClass: AnyClass::get(c"NSGlassEffectView").unwrap()]
+        };
+        if is_glass {
+            unsafe {
+                let _: () = msg_send![surface, setContentView: content];
+            }
+            return;
+        }
+    }
+    surface.addSubview(content);
     let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
         &[
-            inner.topAnchor().constraintEqualToAnchor(&container.topAnchor()),
-            inner.bottomAnchor().constraintEqualToAnchor(&container.bottomAnchor()),
-            inner.leadingAnchor().constraintEqualToAnchor(&container.leadingAnchor()),
-            inner.trailingAnchor().constraintEqualToAnchor(&container.trailingAnchor()),
+            content.topAnchor().constraintEqualToAnchor(&surface.topAnchor()),
+            content.bottomAnchor().constraintEqualToAnchor(&surface.bottomAnchor()),
+            content.leadingAnchor().constraintEqualToAnchor(&surface.leadingAnchor()),
+            content.trailingAnchor().constraintEqualToAnchor(&surface.trailingAnchor()),
         ],
     ));
+}
+
+pub fn grouped_card(mtm: MainThreadMarker) -> (Retained<NSView>, Retained<NSStackView>) {
+    let container = liquid_glass_surface(mtm, 16.0);
+    let inner = vstack(mtm, 0.0);
+    set_glass_content(&container, &inner);
     (container, inner)
 }
 
@@ -339,7 +388,7 @@ pub fn add_card_row(mtm: MainThreadMarker, card_stack: &NSStackView, add_sep: bo
         pin_full_width(&sep_wrap, card_stack);
     }
 
-    let row_wrap = inset_box(mtm, content, 11.0, 14.0, 11.0, 14.0);
+    let row_wrap = inset_box(mtm, content, 12.0, 16.0, 12.0, 16.0);
     card_stack.addArrangedSubview(&row_wrap);
     pin_full_width(&row_wrap, card_stack);
 }
@@ -431,31 +480,37 @@ pub fn device_icon_name(name: &str, is_named: bool) -> &'static str {
     }
 }
 
-/// Rounds a view with a subtle tinted pill background for hero status icons.
+/// Circular tinted Liquid Glass badge for hero status icons.
 pub fn icon_badge(
     mtm: MainThreadMarker,
     symbol: &str,
     size: f64,
     tint: &NSColor,
 ) -> Retained<NSView> {
-    let badge = NSView::new(mtm);
-    badge.setTranslatesAutoresizingMaskIntoConstraints(false);
-    badge.setWantsLayer(true);
-    if let Some(layer) = badge.layer() {
+    let badge = liquid_glass_surface(mtm, size * 0.5);
+    let inner = NSView::new(mtm);
+    inner.setTranslatesAutoresizingMaskIntoConstraints(false);
+    inner.setWantsLayer(true);
+    if let Some(layer) = inner.layer() {
+        let bg = with_alpha(tint, 0.14);
         unsafe {
-            let _: () = msg_send![&*layer, setCornerRadius: size * 0.28];
-            let bg = with_alpha(tint, 0.14);
+            let _: () = msg_send![&*layer, setCornerRadius: size * 0.5];
             layer.setBackgroundColor(Some(&bg.CGColor()));
         }
     }
-    let icon = sf_icon(mtm, symbol, size * 0.44, tint);
-    badge.addSubview(&icon);
+    let icon = sf_icon(mtm, symbol, size * 0.42, tint);
+    inner.addSubview(&icon);
+    let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
+        &[
+            icon.centerXAnchor().constraintEqualToAnchor(&inner.centerXAnchor()),
+            icon.centerYAnchor().constraintEqualToAnchor(&inner.centerYAnchor()),
+        ],
+    ));
+    set_glass_content(&badge, &inner);
     let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
         &[
             eq_const(&badge.widthAnchor(), size),
             eq_const(&badge.heightAnchor(), size),
-            icon.centerXAnchor().constraintEqualToAnchor(&badge.centerXAnchor()),
-            icon.centerYAnchor().constraintEqualToAnchor(&badge.centerYAnchor()),
         ],
     ));
     badge

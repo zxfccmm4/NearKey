@@ -293,8 +293,9 @@ impl SettingsWindow {
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::Resizable;
-        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(660.0, 620.0));
+            | NSWindowStyleMask::Resizable
+            | NSWindowStyleMask::FullSizeContentView;
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(660.0, 640.0));
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
@@ -305,24 +306,23 @@ impl SettingsWindow {
             )
         };
         window.setTitle(&NSString::from_str("NearKey 设置"));
-        window.setMinSize(NSSize::new(580.0, 520.0));
-        window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
-        unsafe { window.setReleasedWhenClosed(false) };
+        window.setMinSize(NSSize::new(580.0, 540.0));
+        unsafe {
+            let _: () = msg_send![&*window, setTitlebarAppearsTransparent: true];
+            let _: () = msg_send![&*window, setTitleVisibility: 1_isize]; // NSWindowTitleHidden
+            let _: () = msg_send![&*window, setMovableByWindowBackground: true];
+            window.setReleasedWhenClosed(false);
+        }
         window.center();
 
         let target = NKSettingsTarget::new(mtm);
 
         let outer = ui::vstack(mtm, 0.0);
 
-        // --- Header: Hero status bar + Segmented tabs ---
+        // --- Header: Hero status floating directly on Liquid Glass canvas ---
         let header_wrap = NSView::new(mtm);
         header_wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
-        header_wrap.setWantsLayer(true);
-        if let Some(layer) = header_wrap.layer() {
-            let bg = NSColor::controlBackgroundColor();
-            layer.setBackgroundColor(Some(&bg.CGColor()));
-        }
-        let header_stack = ui::vstack(mtm, 14.0);
+        let header_stack = ui::vstack(mtm, 16.0);
         let hero_row = ui::hstack(mtm, 14.0);
         let hero_badge_slot = NSView::new(mtm);
         hero_badge_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -368,12 +368,12 @@ impl SettingsWindow {
         header_stack.addArrangedSubview(&hero_row);
         ui::pin_full_width(&hero_row, &header_stack);
 
-        // Segmented tabs
+        // Floating Liquid Glass capsule navigation tabs
         let tab_titles = objc2_foundation::NSArray::from_retained_slice(&[
-            NSString::from_str("概览与设备"),
-            NSString::from_str("距离与时间"),
-            NSString::from_str("安全与解锁"),
-            NSString::from_str("权限与诊断"),
+            NSString::from_str("概览"),
+            NSString::from_str("距离"),
+            NSString::from_str("安全"),
+            NSString::from_str("诊断"),
         ]);
         let tabs: Retained<NSSegmentedControl> = unsafe {
             msg_send![
@@ -386,10 +386,20 @@ impl SettingsWindow {
         };
         tabs.setSelectedSegment(0);
         tabs.setTranslatesAutoresizingMaskIntoConstraints(false);
-        header_stack.addArrangedSubview(&tabs);
-        ui::pin_full_width(&tabs, &header_stack);
+        tabs.setControlSize(objc2_app_kit::NSControlSize::Large);
 
-        let header_inner = ui::inset_box(mtm, &header_stack, 18.0, 24.0, 14.0, 24.0);
+        let tab_capsule = ui::liquid_glass_surface(mtm, 18.0);
+        let tab_inner = ui::inset_box(mtm, &tabs, 4.0, 6.0, 4.0, 6.0);
+        ui::set_glass_content(&tab_capsule, &tab_inner);
+
+        let tab_center_row = ui::hstack(mtm, 0.0);
+        tab_center_row.addArrangedSubview(&ui::spacer(mtm));
+        tab_center_row.addArrangedSubview(&tab_capsule);
+        tab_center_row.addArrangedSubview(&ui::spacer(mtm));
+        header_stack.addArrangedSubview(&tab_center_row);
+        ui::pin_full_width(&tab_center_row, &header_stack);
+
+        let header_inner = ui::inset_box(mtm, &header_stack, 40.0, 26.0, 10.0, 26.0);
         header_wrap.addSubview(&header_inner);
         let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
             &objc2_foundation::NSArray::from_retained_slice(&[
@@ -402,9 +412,6 @@ impl SettingsWindow {
 
         outer.addArrangedSubview(&header_wrap);
         ui::pin_full_width(&header_wrap, &outer);
-        let header_sep = ui::separator(mtm);
-        outer.addArrangedSubview(&header_sep);
-        ui::pin_full_width(&header_sep, &outer);
 
         // --- Scrollable body holding the active page (flipped so content starts at top) ---
         let scroll = NSScrollView::new(mtm);
@@ -678,10 +685,16 @@ impl SettingsWindow {
         ui::pin_full_width(&scroll, &outer);
 
         if let Some(content) = window.contentView() {
+            let backdrop = ui::glass_window_backdrop(mtm);
+            content.addSubview(&backdrop);
             content.addSubview(&outer);
             let doc_clip = scroll.contentView();
             let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
                 &objc2_foundation::NSArray::from_retained_slice(&[
+                    backdrop.topAnchor().constraintEqualToAnchor(&content.topAnchor()),
+                    backdrop.bottomAnchor().constraintEqualToAnchor(&content.bottomAnchor()),
+                    backdrop.leadingAnchor().constraintEqualToAnchor(&content.leadingAnchor()),
+                    backdrop.trailingAnchor().constraintEqualToAnchor(&content.trailingAnchor()),
                     outer.topAnchor().constraintEqualToAnchor(&content.topAnchor()),
                     outer.bottomAnchor().constraintEqualToAnchor(&content.bottomAnchor()),
                     outer.leadingAnchor().constraintEqualToAnchor(&content.leadingAnchor()),

@@ -126,8 +126,9 @@ pub struct OnboardingWindow {
 
 impl OnboardingWindow {
     pub fn new(mtm: MainThreadMarker) -> Self {
-        let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
-        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(620.0, 660.0));
+        let style =
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::FullSizeContentView;
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(620.0, 680.0));
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
@@ -138,8 +139,12 @@ impl OnboardingWindow {
             )
         };
         window.setTitle(&NSString::from_str("欢迎使用 NearKey"));
-        window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
-        unsafe { window.setReleasedWhenClosed(false) };
+        unsafe {
+            let _: () = msg_send![&*window, setTitlebarAppearsTransparent: true];
+            let _: () = msg_send![&*window, setTitleVisibility: 1_isize];
+            let _: () = msg_send![&*window, setMovableByWindowBackground: true];
+            window.setReleasedWhenClosed(false);
+        }
         window.center();
 
         let target = NKOnboardingTarget::new(mtm);
@@ -152,7 +157,7 @@ impl OnboardingWindow {
         let root = ui::vstack(mtm, 10.0);
         let flipped_doc = ui::NKFlippedView::new(mtm);
         flipped_doc.setTranslatesAutoresizingMaskIntoConstraints(false);
-        let root_inset = ui::inset_box(mtm, &root, 20.0, 24.0, 24.0, 24.0);
+        let root_inset = ui::inset_box(mtm, &root, 40.0, 26.0, 26.0, 26.0);
         flipped_doc.addSubview(&root_inset);
         let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
             &objc2_foundation::NSArray::from_retained_slice(&[
@@ -271,10 +276,16 @@ impl OnboardingWindow {
 
         scroll.setDocumentView(Some(&flipped_doc));
         if let Some(content) = window.contentView() {
+            let backdrop = ui::glass_window_backdrop(mtm);
+            content.addSubview(&backdrop);
             content.addSubview(&scroll);
             let doc_clip = scroll.contentView();
             let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
                 &objc2_foundation::NSArray::from_retained_slice(&[
+                    backdrop.topAnchor().constraintEqualToAnchor(&content.topAnchor()),
+                    backdrop.bottomAnchor().constraintEqualToAnchor(&content.bottomAnchor()),
+                    backdrop.leadingAnchor().constraintEqualToAnchor(&content.leadingAnchor()),
+                    backdrop.trailingAnchor().constraintEqualToAnchor(&content.trailingAnchor()),
                     scroll.topAnchor().constraintEqualToAnchor(&content.topAnchor()),
                     scroll.bottomAnchor().constraintEqualToAnchor(&content.bottomAnchor()),
                     scroll.leadingAnchor().constraintEqualToAnchor(&content.leadingAnchor()),
