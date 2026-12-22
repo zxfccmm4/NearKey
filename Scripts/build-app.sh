@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Build NearKey and assemble a double-clickable .app bundle in ./build/.
+# Build NearKey (Rust + objc2/AppKit) and assemble a double-clickable .app bundle in ./build/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-swift build -c release --product NearKey
-BIN_DIR="$(swift build -c release --show-bin-path)"
+CARGO="${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}"
+"$CARGO" build --release --offline -p nearkey-app
 
+BIN="$ROOT/target/release/NearKey"
 APP="$ROOT/build/NearKey.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN_DIR/NearKey" "$APP/Contents/MacOS/NearKey"
+cp "$BIN" "$APP/Contents/MacOS/NearKey"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 
 # Local ad-hoc signature: enough for a developer build, not notarized.

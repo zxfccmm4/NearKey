@@ -1,0 +1,641 @@
+//! Single main-thread coordinator owning settings, BLE monitor, proximity
+//! engine, unlock controller, menu bar, and native AppKit windows.
+
+use crate::ble_monitor::{BLECallbackSink, BLEMonitor};
+use crate::keychain::KeychainStore;
+use crate::log;
+use crate::login_item;
+use crate::onboarding_window::OnboardingWindow;
+use crate::permissions;
+use crate::screen_lock;
+use crate::settings::{AppModel, DiscoveredDevice, SettingsStore};
+use crate::settings_window::SettingsWindow;
+use crate::status_menu::StatusMenuController;
+use crate::system_actions;
+use crate::unlock_controller::{run_on_main_async, UnlockController, UnlockResult};
+use nearkey_core::{AwayReason, DistancePreset, Presence, ProximityConfig, ProximityEngine, ProximityEvent};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{define_class, msg_send, sel, MainThreadOnly};
+use objc2_app_kit::{NSApplication, NSWorkspace};
+use objc2_foundation::{
+    MainThreadMarker, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
+    NSObject, NSObjectProtocol, NSString, NSTimer,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+thread_local! {
+    static COORDINATOR: RefCell<Option<Coordinator>> = const { RefCell::new(None) };
+}
+
+pub fn with_coordinator<R>(f: impl FnOnce(&mut Coordinator) -> R) -> Option<R> {
+    COORDINATOR.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        borrow.as_mut().map(f)
+    })
+}
+
+pub fn init_coordinator(mtm: MainThreadMarker) {
+    let coord = Coordinator::new(mtm);
+    coord.setup_callbacks();
+    COORDINATOR.with(|slot| {
+        *slot.borrow_mut() = Some(coord);
+    });
+    with_coordinator(Coordinator::start);
+}
+
+pub fn shutdown_coordinator() {
+    COORDINATOR.with(|slot| {
+        if let Some(mut c) = slot.borrow_mut().take() {
+            c.shutdown();
+        }
+    });
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "NKTimerTarget"]
+    struct NKTimerTarget;
+
+    unsafe impl NSObjectProtocol for NKTimerTarget {}
+
+    impl NKTimerTarget {
+        #[unsafe(method(onTick:))]
+        fn on_tick(&self, _timer: Option<&NSTimer>) {
+            with_coordinator(Coordinator::tick);
+        }
+
+        #[unsafe(method(onDidWake:))]
+        fn on_did_wake(&self, _note: Option<&NSNotification>) {
+            with_coordinator(|c| {
+                c.refresh_permissions();
+                log::write("workspace", "did wake");
+            });
+        }
+
+        #[unsafe(method(onWillSleep:))]
+        fn on_will_sleep(&self, _note: Option<&NSNotification>) {
+            log::write("workspace", "will sleep");
+        }
+
+        #[unsafe(method(onScreenLocked:))]
+        fn on_screen_locked(&self, _note: Option<&NSNotification>) {
+            log::write("screen", "screen did lock");
+        }
+
+        #[unsafe(method(onScreenUnlocked:))]
+        fn on_screen_unlocked(&self, _note: Option<&NSNotification>) {
+            with_coordinator(|c| {
+                c.unlock_eligible = false;
+                log::write("screen", "screen did unlock");
+            });
+        }
+    }
+);
+
+impl NKTimerTarget {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(());
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+pub struct Coordinator {
+    mtm: MainThreadMarker,
+    pub model: AppModel,
+    engine: ProximityEngine,
+    unlock_controller: Arc<UnlockController>,
+    ble_sink: Rc<RefCell<BLECallbackSink>>,
+    monitor: BLEMonitor,
+    status_menu: StatusMenuController,
+    settings_window: Option<SettingsWindow>,
+    onboarding_window: Option<OnboardingWindow>,
+    timer_target: Retained<NKTimerTarget>,
+    tick_timer: Option<Retained<NSTimer>>,
+    workspace_observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    distributed_observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    unlock_eligible: bool,
+    tick_count: u64,
+}
+
+impl Coordinator {
+    fn new(mtm: MainThreadMarker) -> Self {
+        let settings = SettingsStore::load();
+        let engine = ProximityEngine::new(settings.proximity.clone());
+        let mut model = AppModel::default();
+        model.settings = settings;
+
+        let ble_sink = Rc::new(RefCell::new(BLECallbackSink::default()));
+        let monitor = BLEMonitor::new(mtm, Rc::clone(&ble_sink));
+        let status_menu = StatusMenuController::new(mtm);
+        let timer_target = NKTimerTarget::new(mtm);
+
+        Self {
+            mtm,
+            model,
+            engine,
+            unlock_controller: Arc::new(UnlockController::new()),
+            ble_sink,
+            monitor,
+            status_menu,
+            settings_window: None,
+            onboarding_window: None,
+            timer_target,
+            tick_timer: None,
+            workspace_observers: Vec::new(),
+            distributed_observers: Vec::new(),
+            unlock_eligible: false,
+            tick_count: 0,
+        }
+    }
+
+    fn setup_callbacks(&self) {
+        let mut sink = self.ble_sink.borrow_mut();
+        sink.on_state_change = Some(Box::new(|state| {
+            with_coordinator(|c| c.handle_ble_state(state));
+        }));
+        sink.on_devices_update = Some(Box::new(|devices| {
+            with_coordinator(|c| {
+                c.model.discovered = devices;
+                c.refresh_ui();
+            });
+        }));
+        sink.on_rssi = Some(Box::new(|id, rssi| {
+            with_coordinator(|c| c.handle_rssi(id, rssi));
+        }));
+    }
+
+    fn start(&mut self) {
+        // 1-second timer for lock delay, no-signal timeout, permission snapshot.
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                1.0,
+                &self.timer_target,
+                sel!(onTick:),
+                None,
+                true,
+            )
+        };
+        self.tick_timer = Some(timer);
+
+        // Register observers on their exact owning centers so shutdown removes cleanly.
+        let ws_nc: Retained<NSNotificationCenter> =
+            NSWorkspace::sharedWorkspace().notificationCenter();
+        unsafe {
+            let wake = NSString::from_str("NSWorkspaceDidWakeNotification");
+            let sleep = NSString::from_str("NSWorkspaceWillSleepNotification");
+            ws_nc.addObserver_selector_name_object(
+                &self.timer_target,
+                sel!(onDidWake:),
+                Some(&wake),
+                None,
+            );
+            ws_nc.addObserver_selector_name_object(
+                &self.timer_target,
+                sel!(onWillSleep:),
+                Some(&sleep),
+                None,
+            );
+        }
+
+        let dnc: Retained<NSDistributedNotificationCenter> =
+            NSDistributedNotificationCenter::defaultCenter();
+        unsafe {
+            let locked = NSString::from_str("com.apple.screenIsLocked");
+            let unlocked = NSString::from_str("com.apple.screenIsUnlocked");
+            dnc.addObserver_selector_name_object(
+                &self.timer_target,
+                sel!(onScreenLocked:),
+                Some(&locked),
+                None,
+            );
+            dnc.addObserver_selector_name_object(
+                &self.timer_target,
+                sel!(onScreenUnlocked:),
+                Some(&unlocked),
+                None,
+            );
+        }
+
+        self.refresh_permissions();
+        if self.model.settings.selected_device_id.is_some() {
+            self.monitor.start_scanning();
+        }
+        self.refresh_ui();
+        log::write(
+            "app",
+            &format!("NearKey (Rust/objc2) started; device={}", self.model.selected_device_name()),
+        );
+
+        if !self.model.settings.onboarding_completed {
+            run_on_main_async(|| {
+                with_coordinator(Coordinator::show_onboarding);
+            });
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(timer) = self.tick_timer.take() {
+            timer.invalidate();
+        }
+        self.monitor.stop_scanning();
+
+        let ws_nc = NSWorkspace::sharedWorkspace().notificationCenter();
+        let dnc = NSDistributedNotificationCenter::defaultCenter();
+        unsafe {
+            ws_nc.removeObserver(&self.timer_target);
+            dnc.removeObserver(&self.timer_target);
+        }
+        self.workspace_observers.clear();
+        self.distributed_observers.clear();
+        log::write("app", "NearKey terminating");
+    }
+
+    fn tick(&mut self) {
+        let now = now_secs();
+        if !self.model.is_paused {
+            let events = self.engine.tick(now);
+            self.handle_events(events);
+            self.model.presence = self.engine.state();
+            self.model.smoothed_rssi = self.engine.smoothed_rssi();
+        }
+        self.model.screen_lock_snapshot_text = screen_lock::snapshot_on_main().text();
+        self.refresh_permissions();
+
+        self.tick_count += 1;
+        if self.tick_count % 2 == 0 {
+            self.monitor.sweep_stale();
+        }
+        if self.tick_count % 5 == 0 && self.model.settings.selected_device_id.is_some() {
+            let age = self
+                .engine
+                .last_sample_at()
+                .map(|t| format!("{:.1}", now - t))
+                .unwrap_or_else(|| "nil".into());
+            log::write(
+                "state",
+                &format!(
+                    "presence={} smoothed={} lastSampleAge={age}",
+                    self.engine.state().as_str(),
+                    self.engine
+                        .smoothed_rssi()
+                        .map(|r| r.to_string())
+                        .unwrap_or_else(|| "-".into())
+                ),
+            );
+        }
+        self.refresh_ui();
+    }
+
+    pub fn refresh_permissions(&mut self) {
+        self.model.bluetooth_auth_raw = permissions::bluetooth_authorization_raw();
+        self.model.accessibility_trusted = permissions::accessibility_trusted();
+        self.model.post_event_access = permissions::post_event_access();
+        self.model.has_password = KeychainStore::has_password();
+        let login_status = login_item::status();
+        self.model.launch_at_login = login_status.is_enabled();
+        self.model.launch_at_login_status_text = login_status.label().to_string();
+    }
+
+    fn refresh_ui(&self) {
+        self.status_menu
+            .refresh(self.model.presence, self.model.is_paused, self.model.smoothed_rssi);
+        if let Some(ref win) = self.settings_window {
+            win.refresh(self.mtm, &self.model);
+        }
+        if let Some(ref win) = self.onboarding_window {
+            win.refresh(self.mtm, &self.model);
+        }
+    }
+
+    fn handle_ble_state(&mut self, state: i64) {
+        match state {
+            5 => {
+                // PoweredOn
+                self.model.monitor_state_text = "蓝牙已开启".into();
+                self.engine.bluetooth_available();
+                self.monitor.start_scanning();
+            }
+            4 => {
+                // PoweredOff
+                self.model.monitor_state_text = "蓝牙已关闭".into();
+                let events = self.engine.bluetooth_unavailable();
+                self.handle_events(events);
+            }
+            3 => {
+                self.model.monitor_state_text = "蓝牙权限未授予".into();
+            }
+            other => {
+                self.model.monitor_state_text = format!("蓝牙状态：{other}");
+            }
+        }
+        self.model.bluetooth_auth_raw = permissions::bluetooth_authorization_raw();
+        self.refresh_ui();
+    }
+
+    fn handle_rssi(&mut self, device_id: String, rssi: i32) {
+        if self.model.is_paused {
+            return;
+        }
+        if self.model.settings.selected_device_id.as_deref() != Some(device_id.as_str()) {
+            return;
+        }
+        self.model.raw_rssi = Some(rssi);
+        let events = self.engine.ingest(rssi, now_secs());
+        self.model.presence = self.engine.state();
+        self.model.smoothed_rssi = self.engine.smoothed_rssi();
+        self.handle_events(events);
+        self.refresh_ui();
+    }
+
+    fn handle_events(&mut self, events: Vec<ProximityEvent>) {
+        for event in events {
+            match event {
+                ProximityEvent::BecameNear {
+                    smoothed_rssi,
+                    is_reacquisition,
+                } => {
+                    self.model.last_event = format!("靠近（平滑 {smoothed_rssi} dBm）");
+                    log::write(
+                        "presence",
+                        &format!("became near rssi={smoothed_rssi} reacquisition={is_reacquisition}"),
+                    );
+                    if self.model.settings.wake_on_proximity {
+                        system_actions::wake_display();
+                    }
+                    if is_reacquisition
+                        && self.unlock_eligible
+                        && self.model.settings.auto_unlock_enabled
+                    {
+                        self.attempt_unlock_now();
+                    }
+                }
+                ProximityEvent::BecameAway {
+                    reason,
+                    smoothed_rssi,
+                } => {
+                    self.model.last_event = format!("离开（{}）", reason.as_str());
+                    log::write(
+                        "presence",
+                        &format!(
+                            "became away reason={} rssi={}",
+                            reason.as_str(),
+                            smoothed_rssi
+                                .map(|r| r.to_string())
+                                .unwrap_or_else(|| "-".into())
+                        ),
+                    );
+                    if reason == AwayReason::BluetoothOff {
+                        self.unlock_eligible = false;
+                        continue;
+                    }
+                    let was_locked = screen_lock::authoritative_snapshot().0 == Some(true);
+                    let mut did_lock = false;
+                    if !was_locked {
+                        let ok = system_actions::lock_screen();
+                        log::write("lock", &format!("lockScreen() = {ok}"));
+                        did_lock = ok;
+                    }
+                    self.unlock_eligible =
+                        (reason == AwayReason::Rssi) && (was_locked || did_lock);
+                }
+            }
+        }
+        self.model.presence = self.engine.state();
+    }
+
+    fn attempt_unlock_now(&mut self) {
+        if !self.model.settings.auto_unlock_enabled {
+            return;
+        }
+        log::write("unlock", "attempt start");
+        let allow_sso = self.model.settings.allow_platform_sso;
+        let controller = Arc::clone(&self.unlock_controller);
+        controller.attempt_unlock(allow_sso, move |result| {
+            with_coordinator(|c| {
+                match result {
+                    UnlockResult::Success => {
+                        c.unlock_eligible = false;
+                        c.model.last_unlock_result = "已解锁 ✓".into();
+                        log::write("unlock", "success");
+                    }
+                    UnlockResult::Skipped(reason) => {
+                        c.model.last_unlock_result = format!("跳过：{reason}");
+                        log::write("unlock", &format!("skipped: {reason}"));
+                    }
+                    UnlockResult::Failed(reason) => {
+                        c.model.last_unlock_result = format!("失败：{reason}");
+                        log::write("unlock", &format!("failed: {reason}"));
+                        if c.unlock_controller.consecutive_failures() >= 2 {
+                            KeychainStore::delete_password();
+                            c.model.has_password = false;
+                            c.model.last_unlock_result =
+                                "连续 2 次失败，已清除保存的密码".into();
+                            log::write("unlock", "forgot saved password after 2 failures");
+                        }
+                    }
+                }
+                c.refresh_ui();
+            });
+        });
+    }
+
+    // MARK: - User actions
+
+    pub fn manual_lock(&mut self) {
+        let ok = system_actions::lock_screen();
+        log::write("lock", &format!("manual lockScreen() = {ok}"));
+        if ok {
+            self.unlock_eligible = true;
+        }
+        self.model.last_event = "手动锁定".into();
+        self.refresh_ui();
+    }
+
+    pub fn toggle_pause(&mut self) {
+        self.model.is_paused = !self.model.is_paused;
+        self.model.last_event = if self.model.is_paused {
+            "已暂停监测".into()
+        } else {
+            "已恢复监测".into()
+        };
+        self.refresh_ui();
+    }
+
+    pub fn toggle_launch_at_login(&mut self, on: bool) {
+        match login_item::set_enabled(on) {
+            Ok(status) => {
+                self.model.launch_at_login = status.is_enabled();
+                self.model.launch_at_login_status_text = status.label().to_string();
+                log::write("settings", &format!("launchAtLogin={on} -> {}", status.label()));
+            }
+            Err(err) => {
+                let status = login_item::status();
+                self.model.launch_at_login = status.is_enabled();
+                self.model.launch_at_login_status_text = format!("失败：{err}");
+                log::write("settings", &format!("launchAtLogin={on} failed: {err}"));
+            }
+        }
+        self.refresh_ui();
+    }
+
+    pub fn toggle_auto_unlock(&mut self, on: bool) {
+        self.model.settings.auto_unlock_enabled = on;
+        SettingsStore::save(&self.model.settings);
+        log::write("settings", &format!("autoUnlock={on}"));
+        self.refresh_ui();
+    }
+
+    pub fn toggle_wake_on_proximity(&mut self, on: bool) {
+        self.model.settings.wake_on_proximity = on;
+        SettingsStore::save(&self.model.settings);
+        self.refresh_ui();
+    }
+
+    pub fn toggle_platform_sso(&mut self, on: bool) {
+        self.model.settings.allow_platform_sso = on;
+        SettingsStore::save(&self.model.settings);
+        self.refresh_ui();
+    }
+
+    pub fn select_preset(&mut self, preset: DistancePreset) {
+        preset.apply(&mut self.model.settings.proximity);
+        SettingsStore::save(&self.model.settings);
+        self.engine.update_config(self.model.settings.proximity.clone());
+        log::write(
+            "settings",
+            &format!(
+                "preset={} unlock={} lock={}",
+                preset.as_str(),
+                self.model.settings.proximity.unlock_rssi,
+                self.model.settings.proximity.lock_rssi
+            ),
+        );
+        self.refresh_ui();
+    }
+
+    pub fn update_proximity(&mut self, mutate: impl FnOnce(&mut ProximityConfig)) -> bool {
+        let mut candidate = self.model.settings.proximity.clone();
+        mutate(&mut candidate);
+        if !candidate.is_valid() {
+            return false;
+        }
+        self.model.settings.proximity = candidate.clone();
+        SettingsStore::save(&self.model.settings);
+        self.engine.update_config(candidate);
+        self.refresh_ui();
+        true
+    }
+
+    pub fn select_device_at_index(&mut self, index: usize) {
+        let Some(device) = self.model.discovered.get(index).cloned() else {
+            return;
+        };
+        self.select_device(device);
+    }
+
+    pub fn select_device(&mut self, device: DiscoveredDevice) {
+        self.model.settings.selected_device_id = Some(device.id.clone());
+        self.model.settings.selected_device_name = Some(device.name.clone());
+        SettingsStore::save(&self.model.settings);
+        self.engine.select_new_device();
+        self.unlock_eligible = false;
+        self.model.presence = Presence::Unknown;
+        self.model.smoothed_rssi = None;
+        self.model.raw_rssi = None;
+        self.monitor.start_scanning();
+        log::write(
+            "settings",
+            &format!("selected device {} {}", device.id, device.name),
+        );
+        self.refresh_ui();
+    }
+
+    pub fn clear_selected_device(&mut self) {
+        self.model.settings.selected_device_id = None;
+        self.model.settings.selected_device_name = None;
+        SettingsStore::save(&self.model.settings);
+        self.engine.select_new_device();
+        self.model.presence = Presence::Unknown;
+        self.model.smoothed_rssi = None;
+        self.refresh_ui();
+    }
+
+    pub fn save_password(&mut self, password: &str) -> bool {
+        if password.is_empty() {
+            return false;
+        }
+        let ok = KeychainStore::save(password);
+        self.model.has_password = ok;
+        if ok {
+            self.unlock_controller.reset_failure_count();
+        }
+        log::write("keychain", if ok { "password saved" } else { "password save failed" });
+        self.refresh_ui();
+        ok
+    }
+
+    pub fn clear_password(&mut self) {
+        KeychainStore::delete_password();
+        self.model.has_password = false;
+        log::write("keychain", "password deleted");
+        self.refresh_ui();
+    }
+
+    pub fn request_bluetooth_permission(&mut self) {
+        self.monitor.start_scanning();
+        self.refresh_permissions();
+        self.refresh_ui();
+    }
+
+    pub fn show_settings(&mut self) {
+        if self.settings_window.is_none() {
+            self.settings_window = Some(SettingsWindow::new(self.mtm));
+        }
+        self.refresh_permissions();
+        if let Some(ref win) = self.settings_window {
+            win.refresh(self.mtm, &self.model);
+            win.show();
+        }
+        let app = NSApplication::sharedApplication(self.mtm);
+        app.activate();
+    }
+
+    pub fn show_onboarding(&mut self) {
+        if self.onboarding_window.is_none() {
+            self.onboarding_window = Some(OnboardingWindow::new(self.mtm));
+        }
+        self.refresh_permissions();
+        if let Some(ref win) = self.onboarding_window {
+            win.refresh(self.mtm, &self.model);
+            win.show();
+        }
+        let app = NSApplication::sharedApplication(self.mtm);
+        app.activate();
+    }
+
+    pub fn finish_onboarding(&mut self) {
+        self.model.settings.onboarding_completed = true;
+        SettingsStore::save(&self.model.settings);
+        if let Some(ref win) = self.onboarding_window {
+            win.close();
+        }
+        self.refresh_ui();
+    }
+
+    pub fn quit(&mut self) {
+        let app = NSApplication::sharedApplication(self.mtm);
+        let _: () = unsafe { msg_send![&*app, terminate: std::ptr::null::<AnyObject>()] };
+    }
+}
