@@ -132,14 +132,6 @@ impl AppModel {
             .unwrap_or("未选择设备")
     }
 
-    pub fn rssi_text(&self) -> String {
-        match (self.smoothed_rssi, self.raw_rssi) {
-            (Some(s), Some(r)) => format!("平滑 {s} dBm（原始 {r}）"),
-            (Some(s), None) => format!("平滑 {s} dBm"),
-            _ => "—".to_string(),
-        }
-    }
-
     pub fn bluetooth_auth_text(&self) -> &'static str {
         match self.bluetooth_auth_raw {
             0 => "未决定",

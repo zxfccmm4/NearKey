@@ -284,7 +284,9 @@ impl Coordinator {
 
         self.tick_count += 1;
         if self.tick_count % 2 == 0 {
-            self.monitor.sweep_stale();
+            if let Some(updated) = self.monitor.sweep_stale() {
+                self.model.discovered = updated;
+            }
         }
         if self.tick_count % 5 == 0 && self.model.settings.selected_device_id.is_some() {
             let age = self
@@ -317,9 +319,8 @@ impl Coordinator {
         self.model.launch_at_login_status_text = login_status.label().to_string();
     }
 
-    fn refresh_ui(&self) {
-        self.status_menu
-            .refresh(self.model.presence, self.model.is_paused, self.model.smoothed_rssi);
+    pub fn refresh_ui(&self) {
+        self.status_menu.refresh(self.mtm, &self.model);
         if let Some(ref win) = self.settings_window {
             win.refresh(self.mtm, &self.model);
         }
@@ -648,6 +649,16 @@ impl Coordinator {
             win.close();
         }
         self.refresh_ui();
+    }
+
+    pub fn open_log_directory(&self) {
+        let home = std::env::var_os("HOME").unwrap_or_default();
+        let path = std::path::PathBuf::from(home).join("Library/Logs/NearKey");
+        let _ = std::fs::create_dir_all(&path);
+        if let Some(s) = path.to_str() {
+            let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(s));
+            let _ = NSWorkspace::sharedWorkspace().openURL(&url);
+        }
     }
 
     pub fn quit(&mut self) {

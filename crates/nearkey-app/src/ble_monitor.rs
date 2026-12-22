@@ -234,20 +234,32 @@ impl NKCentralDelegate {
         list
     }
 
-    fn sweep_stale(&self) {
+    /// Removes devices not seen in the last 20s and releases stale peripheral references.
+    /// Returns the updated sorted device list if anything was removed, avoiding
+    /// synchronous delegate callbacks that could re-enter the coordinator.
+    fn sweep_stale(&self) -> Option<Vec<DiscoveredDevice>> {
         let cutoff = Instant::now() - Duration::from_secs(20);
-        let removed = {
+        let removed_ids: Vec<String> = {
             let mut map = self.ivars().devices.borrow_mut();
-            let before = map.len();
-            map.retain(|_, dev| dev.last_seen >= cutoff);
-            map.len() != before
-        };
-        if removed {
-            let sorted = self.sorted_devices();
-            if let Some(cb) = self.ivars().sink.borrow().on_devices_update.as_ref() {
-                cb(sorted);
+            let stale: Vec<String> = map
+                .iter()
+                .filter(|(_, dev)| dev.last_seen < cutoff)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &stale {
+                map.remove(id);
             }
+            stale
+        };
+        if removed_ids.is_empty() {
+            return None;
         }
+        let mut peripherals = self.ivars().peripherals.borrow_mut();
+        for id in &removed_ids {
+            peripherals.remove(id);
+        }
+        drop(peripherals);
+        Some(self.sorted_devices())
     }
 }
 
@@ -288,7 +300,7 @@ impl BLEMonitor {
         }
     }
 
-    pub fn sweep_stale(&self) {
-        self.delegate.sweep_stale();
+    pub fn sweep_stale(&self) -> Option<Vec<DiscoveredDevice>> {
+        self.delegate.sweep_stale()
     }
 }

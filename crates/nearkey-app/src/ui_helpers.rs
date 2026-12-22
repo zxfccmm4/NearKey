@@ -303,6 +303,116 @@ pub fn glass_window_backdrop(mtm: MainThreadMarker) -> Retained<NSVisualEffectVi
     v
 }
 
+/// Frosted sidebar surface for macOS System Settings–style split window.
+pub fn sidebar_backdrop(mtm: MainThreadMarker) -> Retained<NSVisualEffectView> {
+    let v = NSVisualEffectView::new(mtm);
+    v.setTranslatesAutoresizingMaskIntoConstraints(false);
+    v.setMaterial(NSVisualEffectMaterial::Sidebar);
+    v.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    v.setState(NSVisualEffectState::Active);
+    v
+}
+
+/// Draws a visual 3-zone RSSI threshold bar (lock zone / hysteresis / unlock zone)
+/// plus a live indicator dot when `smoothed_rssi` is available.
+pub fn threshold_zone_bar(
+    mtm: MainThreadMarker,
+    lock_rssi: i32,
+    unlock_rssi: i32,
+    current_rssi: Option<i32>,
+) -> Retained<NSView> {
+    let min_dbm = -110.0_f64;
+    let max_dbm = -30.0_f64;
+    let norm = |v: i32| ((v as f64 - min_dbm) / (max_dbm - min_dbm)).clamp(0.0, 1.0);
+    let lock_f = norm(lock_rssi);
+    let unlock_f = norm(unlock_rssi).max(lock_f + 0.04);
+
+    let bar = NSView::new(mtm);
+    bar.setTranslatesAutoresizingMaskIntoConstraints(false);
+    bar.setWantsLayer(true);
+    if let Some(layer) = bar.layer() {
+        let bg = with_alpha(&NSColor::tertiaryLabelColor(), 0.16);
+        unsafe {
+            let _: () = msg_send![&*layer, setCornerRadius: 6.0_f64];
+            let _: () = msg_send![&*layer, setMasksToBounds: true];
+            layer.setBackgroundColor(Some(&bg.CGColor()));
+        }
+    }
+    let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
+        &[eq_const(&bar.heightAnchor(), 12.0)],
+    ));
+
+    let make_zone = |color: &NSColor| {
+        let z = NSView::new(mtm);
+        z.setTranslatesAutoresizingMaskIntoConstraints(false);
+        z.setWantsLayer(true);
+        if let Some(layer) = z.layer() {
+            layer.setBackgroundColor(Some(&color.CGColor()));
+        }
+        z
+    };
+
+    let red_zone = make_zone(&with_alpha(&NSColor::systemRedColor(), 0.45));
+    let amber_zone = make_zone(&with_alpha(&NSColor::systemOrangeColor(), 0.35));
+    let green_zone = make_zone(&with_alpha(&NSColor::systemGreenColor(), 0.55));
+    bar.addSubview(&red_zone);
+    bar.addSubview(&amber_zone);
+    bar.addSubview(&green_zone);
+
+    let mul_constraint = |anchor: &AnyObject, other: &AnyObject, mul: f64| -> Retained<NSLayoutConstraint> {
+        unsafe { msg_send![anchor, constraintEqualToAnchor: other, multiplier: mul] }
+    };
+
+    let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
+        &[
+            red_zone.leadingAnchor().constraintEqualToAnchor(&bar.leadingAnchor()),
+            red_zone.topAnchor().constraintEqualToAnchor(&bar.topAnchor()),
+            red_zone.bottomAnchor().constraintEqualToAnchor(&bar.bottomAnchor()),
+            mul_constraint(&red_zone.widthAnchor(), &bar.widthAnchor(), lock_f.max(0.02)),
+            amber_zone.leadingAnchor().constraintEqualToAnchor(&red_zone.trailingAnchor()),
+            amber_zone.topAnchor().constraintEqualToAnchor(&bar.topAnchor()),
+            amber_zone.bottomAnchor().constraintEqualToAnchor(&bar.bottomAnchor()),
+            mul_constraint(
+                &amber_zone.widthAnchor(),
+                &bar.widthAnchor(),
+                (unlock_f - lock_f).max(0.02),
+            ),
+            green_zone.leadingAnchor().constraintEqualToAnchor(&amber_zone.trailingAnchor()),
+            green_zone.trailingAnchor().constraintEqualToAnchor(&bar.trailingAnchor()),
+            green_zone.topAnchor().constraintEqualToAnchor(&bar.topAnchor()),
+            green_zone.bottomAnchor().constraintEqualToAnchor(&bar.bottomAnchor()),
+        ],
+    ));
+
+    if let Some(rssi) = current_rssi {
+        let dot_f = norm(rssi).clamp(0.02, 0.98);
+        let dot = NSView::new(mtm);
+        dot.setTranslatesAutoresizingMaskIntoConstraints(false);
+        dot.setWantsLayer(true);
+        if let Some(layer) = dot.layer() {
+            unsafe {
+                let _: () = msg_send![&*layer, setCornerRadius: 5.0_f64];
+                let _: () = msg_send![&*layer, setBorderWidth: 1.5_f64];
+                let white = NSColor::whiteColor();
+                let fill = NSColor::labelColor();
+                layer.setBackgroundColor(Some(&fill.CGColor()));
+                layer.setBorderColor(Some(&white.CGColor()));
+            }
+        }
+        bar.addSubview(&dot);
+        let _ = NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                eq_const(&dot.widthAnchor(), 10.0),
+                eq_const(&dot.heightAnchor(), 10.0),
+                dot.centerYAnchor().constraintEqualToAnchor(&bar.centerYAnchor()),
+                mul_constraint(&dot.centerXAnchor(), &bar.trailingAnchor(), dot_f),
+            ]),
+        );
+    }
+
+    bar
+}
+
 /// Creates a macOS 26 Liquid Glass container (`NSGlassEffectView` on macOS 26+,
 /// falling back cleanly to a subtle frosted card on macOS 14–15).
 pub fn liquid_glass_surface(mtm: MainThreadMarker, corner_radius: f64) -> Retained<NSView> {
