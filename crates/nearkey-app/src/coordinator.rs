@@ -382,7 +382,10 @@ impl Coordinator {
                     smoothed_rssi,
                     is_reacquisition,
                 } => {
-                    self.model.last_event = format!("靠近（平滑 {smoothed_rssi} dBm）");
+                    self.model.last_event = format!(
+                        "靠近（{}）",
+                        nearkey_core::DistanceEstimate::describe(smoothed_rssi)
+                    );
                     log::write(
                         "presence",
                         &format!("became near rssi={smoothed_rssi} reacquisition={is_reacquisition}"),

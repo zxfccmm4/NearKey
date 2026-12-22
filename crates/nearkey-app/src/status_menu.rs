@@ -306,14 +306,14 @@ impl StatusMenuController {
             ) {
                 btn.setImage(Some(&img));
             }
-            // Show subtle compact dBm readout in menu bar only when actively monitoring
-            let bar_title = match (model.is_paused, model.smoothed_rssi) {
-                (false, Some(r)) => format!(" {r}"),
-                _ => String::new(),
-            };
-            btn.setTitle(&NSString::from_str(&bar_title));
+            // Keep the menu bar clean: icon only, no RSSI text.
+            btn.setTitle(&NSString::from_str(""));
             let tip = match model.smoothed_rssi {
-                Some(r) => format!("NearKey · {} · {r} dBm", model.presence.display_zh()),
+                Some(r) => format!(
+                    "NearKey · {} · {}",
+                    model.presence.display_zh(),
+                    DistanceEstimate::describe(r)
+                ),
                 None => format!("NearKey · {}", model.presence.display_zh()),
             };
             btn.setToolTip(Some(&NSString::from_str(&tip)));
@@ -363,17 +363,13 @@ impl StatusMenuController {
         iv.presence_label.setStringValue(&NSString::from_str(title));
         iv.device_label
             .setStringValue(&NSString::from_str(model.selected_device_name()));
-        iv.rssi_label.setStringValue(&NSString::from_str(
-            &model
-                .smoothed_rssi
-                .map(|r| format!("{r} dBm"))
-                .unwrap_or_else(|| "—".into()),
-        ));
+        let dist_text = model
+            .smoothed_rssi
+            .map(DistanceEstimate::describe)
+            .unwrap_or_else(|| "—".into());
+        iv.rssi_label.setStringValue(&NSString::from_str(&dist_text));
         iv.dist_label.setStringValue(&NSString::from_str(
-            &model
-                .smoothed_rssi
-                .map(DistanceEstimate::describe)
-                .unwrap_or_else(|| "—".into()),
+            if model.smoothed_rssi.is_some() { "估算距离" } else { "等待测距" },
         ));
         iv.event_label
             .setStringValue(&NSString::from_str(&format!("最近事件：{}", model.last_event)));

@@ -271,7 +271,7 @@ impl OnboardingWindow {
             p_row.addArrangedSubview(&btn);
         }
         p_row.addArrangedSubview(&ui::spacer(mtm));
-        let preset_status = ui::caption_label(mtm, "解锁 ≥ -60 dBm / 锁定 ≤ -80 dBm");
+        let preset_status = ui::caption_label(mtm, "当前范围：靠近至 ≈1.1 m 解锁 / 远离至 ≈11.2 m 锁定");
         ui::add_card_row(mtm, &pr_stack, false, &p_row);
         ui::add_card_row(mtm, &pr_stack, true, &preset_status);
         page3.addArrangedSubview(&pr_card);
@@ -432,8 +432,9 @@ impl OnboardingWindow {
             },
         );
         self.preset_status.setStringValue(&NSString::from_str(&format!(
-            "当前阈值：解锁 ≥ {} dBm / 锁定 ≤ {} dBm",
-            model.settings.proximity.unlock_rssi, model.settings.proximity.lock_rssi
+            "当前范围：靠近至 {} 解锁 / 远离至 {} 锁定",
+            nearkey_core::DistanceEstimate::describe(model.settings.proximity.unlock_rssi),
+            nearkey_core::DistanceEstimate::describe(model.settings.proximity.lock_rssi)
         )));
 
         let named: Vec<_> = model
@@ -487,7 +488,10 @@ impl OnboardingWindow {
                     row.addArrangedSubview(&ui::body_label(mtm, &dev.name));
                     row.addArrangedSubview(&ui::spacer(mtm));
                     row.addArrangedSubview(&ui::signal_bars(mtm, dev.rssi));
-                    row.addArrangedSubview(&ui::rssi_badge(mtm, &format!("{} dBm", dev.rssi)));
+                    row.addArrangedSubview(&ui::rssi_badge(
+                        mtm,
+                        &nearkey_core::DistanceEstimate::describe(dev.rssi),
+                    ));
                     let btn = ui::button(
                         mtm,
                         if is_selected { "已选择 ✓" } else { "选择" },

@@ -474,7 +474,7 @@ impl SettingsWindow {
         let hero_metrics = ui::hstack(mtm, 22.0);
         let rssi_col = ui::vstack(mtm, 2.0);
         rssi_col.setAlignment(objc2_app_kit::NSLayoutAttribute::Trailing);
-        rssi_col.addArrangedSubview(&ui::caption_label(mtm, "平滑信号"));
+        rssi_col.addArrangedSubview(&ui::caption_label(mtm, "估算距离"));
         let hero_bars_slot = NSView::new(mtm);
         hero_bars_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
         let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
@@ -486,21 +486,13 @@ impl SettingsWindow {
         let hero_rssi_line = ui::hstack(mtm, 6.0);
         hero_rssi_line.addArrangedSubview(&hero_bars_slot);
         let hero_rssi_label = ui::rssi_badge(mtm, "—");
-        hero_rssi_label.setFont(Some(&ui::mono_font(16.0)));
+        hero_rssi_label.setFont(Some(&ui::mono_font(18.0)));
         hero_rssi_label.setTextColor(Some(&NSColor::labelColor()));
         hero_rssi_line.addArrangedSubview(&hero_rssi_label);
         rssi_col.addArrangedSubview(&hero_rssi_line);
 
-        let dist_col = ui::vstack(mtm, 1.0);
-        dist_col.setAlignment(objc2_app_kit::NSLayoutAttribute::Trailing);
-        dist_col.addArrangedSubview(&ui::caption_label(mtm, "估算距离"));
-        let hero_dist_label = ui::rssi_badge(mtm, "—");
-        hero_dist_label.setFont(Some(&ui::mono_font(16.0)));
-        hero_dist_label.setTextColor(Some(&NSColor::labelColor()));
-        dist_col.addArrangedSubview(&hero_dist_label);
-
+        let hero_dist_label = ui::caption_label(mtm, "");
         hero_metrics.addArrangedSubview(&rssi_col);
-        hero_metrics.addArrangedSubview(&dist_col);
         hero_row.addArrangedSubview(&hero_badge_slot);
         hero_row.addArrangedSubview(&hero_text);
         hero_row.addArrangedSubview(&ui::spacer(mtm));
@@ -573,11 +565,11 @@ impl SettingsWindow {
             )]),
         );
         let zone_scale = ui::hstack(mtm, 0.0);
-        zone_scale.addArrangedSubview(&ui::mono_caption(mtm, "-110 dBm"));
+        zone_scale.addArrangedSubview(&ui::mono_caption(mtm, "远 (>20 m)"));
         zone_scale.addArrangedSubview(&ui::spacer(mtm));
-        zone_scale.addArrangedSubview(&ui::mono_caption(mtm, "-70 dBm"));
+        zone_scale.addArrangedSubview(&ui::mono_caption(mtm, "≈3.5 m"));
         zone_scale.addArrangedSubview(&ui::spacer(mtm));
-        zone_scale.addArrangedSubview(&ui::mono_caption(mtm, "-30 dBm"));
+        zone_scale.addArrangedSubview(&ui::mono_caption(mtm, "近 (<1 m)"));
 
         let zone_legend = ui::hstack(mtm, 16.0);
         zone_legend.addArrangedSubview(&ui::colored_dot_legend(mtm, &NSColor::systemRedColor(), "离开锁定区"));
@@ -607,7 +599,7 @@ impl SettingsWindow {
         let (thresh_card, thresh_stack) = ui::grouped_card(mtm);
         let unlock_box = ui::vstack(mtm, 6.0);
         let unlock_top = ui::hstack(mtm, 8.0);
-        let unlock_threshold_label = ui::body_label(mtm, "解锁阈值：≥ -60 dBm");
+        let unlock_threshold_label = ui::body_label(mtm, "解锁距离：靠近至 ≈1.1 m 以内判定为在桌前");
         let cal_unlock_btn = ui::button(mtm, "用当前值校准", Some(&target), sel!(calibrateUnlock:));
         cal_unlock_btn.setControlSize(NSControlSize::Small);
         unlock_top.addArrangedSubview(&unlock_threshold_label);
@@ -632,7 +624,7 @@ impl SettingsWindow {
 
         let lock_box = ui::vstack(mtm, 6.0);
         let lock_top = ui::hstack(mtm, 8.0);
-        let lock_threshold_label = ui::body_label(mtm, "锁定阈值：≤ -80 dBm");
+        let lock_threshold_label = ui::body_label(mtm, "锁定距离：远离至 ≈11.2 m 以外开始计时离开");
         let cal_lock_btn = ui::button(mtm, "用当前值校准", Some(&target), sel!(calibrateLock:));
         cal_lock_btn.setControlSize(NSControlSize::Small);
         lock_top.addArrangedSubview(&lock_threshold_label);
@@ -969,20 +961,12 @@ impl SettingsWindow {
             &self.hero_device_label,
             &format!("{} · {}", model.selected_device_name(), model.monitor_state_text),
         );
-        set_text(
-            &self.hero_rssi_label,
-            &model
-                .smoothed_rssi
-                .map(|r| format!("{r} dBm"))
-                .unwrap_or_else(|| "—".into()),
-        );
-        set_text(
-            &self.hero_dist_label,
-            &model
-                .smoothed_rssi
-                .map(DistanceEstimate::describe)
-                .unwrap_or_else(|| "—".into()),
-        );
+        let dist_text = model
+            .smoothed_rssi
+            .map(DistanceEstimate::describe)
+            .unwrap_or_else(|| "—".into());
+        set_text(&self.hero_rssi_label, &dist_text);
+        set_text(&self.hero_dist_label, "");
 
         self.login_item_switch
             .setState(if model.launch_at_login { 1 } else { 0 });
@@ -1089,7 +1073,7 @@ impl SettingsWindow {
                     row.addArrangedSubview(&name_lbl);
                     row.addArrangedSubview(&ui::spacer(mtm));
                     row.addArrangedSubview(&ui::signal_bars(mtm, dev.rssi));
-                    row.addArrangedSubview(&ui::rssi_badge(mtm, &format!("{} dBm", dev.rssi)));
+                    row.addArrangedSubview(&ui::rssi_badge(mtm, &DistanceEstimate::describe(dev.rssi)));
                     let btn = ui::button(
                         mtm,
                         if is_selected { "已选择 ✓" } else { "选择" },
@@ -1128,12 +1112,18 @@ impl SettingsWindow {
 
         set_text(
             &self.unlock_threshold_label,
-            &format!("解锁阈值：平滑 RSSI ≥ {} dBm 判定为在桌前", cfg.unlock_rssi),
+            &format!(
+                "解锁距离：靠近至 {} 以内判定为在桌前",
+                DistanceEstimate::describe(cfg.unlock_rssi)
+            ),
         );
         self.unlock_slider.setIntValue(cfg.unlock_rssi);
         set_text(
             &self.lock_threshold_label,
-            &format!("锁定阈值：平滑 RSSI ≤ {} dBm 开始计时离开", cfg.lock_rssi),
+            &format!(
+                "锁定距离：远离至 {} 以外开始计时离开",
+                DistanceEstimate::describe(cfg.lock_rssi)
+            ),
         );
         self.lock_slider.setIntValue(cfg.lock_rssi);
         set_text(&self.lock_delay_label, &format!("{} 秒", cfg.lock_delay as i64));
