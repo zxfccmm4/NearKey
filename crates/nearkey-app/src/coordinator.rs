@@ -238,13 +238,15 @@ impl Coordinator {
             &format!("NearKey (Rust/objc2) started; device={}", self.model.selected_device_name()),
         );
 
-        if !self.model.settings.onboarding_completed {
-            run_on_main_async(|| {
-                with_coordinator(Coordinator::show_onboarding);
-            });
-        } else if std::env::args().any(|a| a == "--settings") {
+        if std::env::args().any(|a| a == "--settings") {
+            log::write("ui", "scheduling show_settings from --settings flag");
             run_on_main_async(|| {
                 with_coordinator(Coordinator::show_settings);
+            });
+        } else if !self.model.settings.onboarding_completed {
+            log::write("ui", "scheduling show_onboarding");
+            run_on_main_async(|| {
+                with_coordinator(Coordinator::show_onboarding);
             });
         }
     }
@@ -603,8 +605,11 @@ impl Coordinator {
     }
 
     pub fn show_settings(&mut self) {
+        log::write("ui", "show_settings entered");
         if self.settings_window.is_none() {
+            log::write("ui", "creating SettingsWindow");
             self.settings_window = Some(SettingsWindow::new(self.mtm));
+            log::write("ui", "SettingsWindow created");
         }
         self.refresh_permissions();
         if let Some(ref win) = self.settings_window {
@@ -613,11 +618,15 @@ impl Coordinator {
         }
         let app = NSApplication::sharedApplication(self.mtm);
         app.activate();
+        log::write("ui", "show_settings done");
     }
 
     pub fn show_onboarding(&mut self) {
+        log::write("ui", "show_onboarding entered");
         if self.onboarding_window.is_none() {
+            log::write("ui", "creating OnboardingWindow");
             self.onboarding_window = Some(OnboardingWindow::new(self.mtm));
+            log::write("ui", "OnboardingWindow created");
         }
         self.refresh_permissions();
         if let Some(ref win) = self.onboarding_window {
@@ -626,6 +635,7 @@ impl Coordinator {
         }
         let app = NSApplication::sharedApplication(self.mtm);
         app.activate();
+        log::write("ui", "show_onboarding done");
     }
 
     pub fn finish_onboarding(&mut self) {
