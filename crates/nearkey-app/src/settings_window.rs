@@ -15,7 +15,7 @@ use objc2_app_kit::{
     NSStackView, NSStepper, NSSwitch, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSEdgeInsets, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 use std::cell::{Cell, RefCell};
 
@@ -255,7 +255,6 @@ pub struct SettingsWindow {
     login_item_switch: Retained<NSSwitch>,
     login_item_status: Retained<NSTextField>,
     wake_switch: Retained<NSSwitch>,
-    selected_device_value: Retained<NSTextField>,
     clear_device_btn: Retained<objc2_app_kit::NSButton>,
     device_list_card: Retained<NSStackView>,
     toggle_unnamed_btn: Retained<objc2_app_kit::NSButton>,
@@ -324,13 +323,6 @@ impl SettingsWindow {
             layer.setBackgroundColor(Some(&bg.CGColor()));
         }
         let header_stack = ui::vstack(mtm, 14.0);
-        header_stack.setEdgeInsets(NSEdgeInsets {
-            top: 18.0,
-            left: 24.0,
-            bottom: 14.0,
-            right: 24.0,
-        });
-
         let hero_row = ui::hstack(mtm, 14.0);
         let hero_badge_slot = NSView::new(mtm);
         hero_badge_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -397,13 +389,14 @@ impl SettingsWindow {
         header_stack.addArrangedSubview(&tabs);
         ui::pin_full_width(&tabs, &header_stack);
 
-        header_wrap.addSubview(&header_stack);
+        let header_inner = ui::inset_box(mtm, &header_stack, 18.0, 24.0, 14.0, 24.0);
+        header_wrap.addSubview(&header_inner);
         let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
             &objc2_foundation::NSArray::from_retained_slice(&[
-                header_stack.topAnchor().constraintEqualToAnchor(&header_wrap.topAnchor()),
-                header_stack.bottomAnchor().constraintEqualToAnchor(&header_wrap.bottomAnchor()),
-                header_stack.leadingAnchor().constraintEqualToAnchor(&header_wrap.leadingAnchor()),
-                header_stack.trailingAnchor().constraintEqualToAnchor(&header_wrap.trailingAnchor()),
+                header_inner.topAnchor().constraintEqualToAnchor(&header_wrap.topAnchor()),
+                header_inner.bottomAnchor().constraintEqualToAnchor(&header_wrap.bottomAnchor()),
+                header_inner.leadingAnchor().constraintEqualToAnchor(&header_wrap.leadingAnchor()),
+                header_inner.trailingAnchor().constraintEqualToAnchor(&header_wrap.trailingAnchor()),
             ]),
         );
 
@@ -413,21 +406,35 @@ impl SettingsWindow {
         outer.addArrangedSubview(&header_sep);
         ui::pin_full_width(&header_sep, &outer);
 
-        // --- Scrollable body holding the active page ---
+        // --- Scrollable body holding the active page (flipped so content starts at top) ---
         let scroll = NSScrollView::new(mtm);
         scroll.setHasVerticalScroller(true);
         scroll.setDrawsBackground(false);
         scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
 
-        let body_host = ui::padded_stack(mtm, 14.0, 20.0);
+        let flipped_doc = ui::NKFlippedView::new(mtm);
+        flipped_doc.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let body_host = ui::vstack(mtm, 10.0);
+        let body_inset = ui::inset_box(mtm, &body_host, 16.0, 24.0, 24.0, 24.0);
+        flipped_doc.addSubview(&body_inset);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                body_inset.topAnchor().constraintEqualToAnchor(&flipped_doc.topAnchor()),
+                body_inset.bottomAnchor().constraintEqualToAnchor(&flipped_doc.bottomAnchor()),
+                body_inset.leadingAnchor().constraintEqualToAnchor(&flipped_doc.leadingAnchor()),
+                body_inset.trailingAnchor().constraintEqualToAnchor(&flipped_doc.trailingAnchor()),
+            ]),
+        );
 
         // ===== Page 0: 概览与设备 =====
-        let page0 = ui::vstack(mtm, 10.0);
-        page0.addArrangedSubview(&ui::section_label(mtm, "通用"));
+        let page0 = ui::vstack(mtm, 8.0);
+        let gen_hdr = ui::section_header_row(mtm, "通用", None);
+        page0.addArrangedSubview(&gen_hdr);
+        ui::pin_full_width(&gen_hdr, &page0);
         let (gen_card, gen_stack) = ui::grouped_card(mtm);
 
         let login_right = ui::hstack(mtm, 10.0);
-        let login_item_status = ui::caption_label(mtm, "未启用");
+        let login_item_status = ui::caption_label(mtm, "");
         let login_item_switch = ui::switch_control(mtm, false, Some(&target), sel!(toggleLaunchAtLogin:));
         login_right.addArrangedSubview(&login_item_status);
         login_right.addArrangedSubview(&login_item_switch);
@@ -445,34 +452,26 @@ impl SettingsWindow {
         page0.addArrangedSubview(&gen_card);
         ui::pin_full_width(&gen_card, &page0);
 
-        let dev_hdr = ui::hstack(mtm, 8.0);
-        dev_hdr.addArrangedSubview(&ui::section_label(mtm, "监测设备"));
-        dev_hdr.addArrangedSubview(&ui::spacer(mtm));
+        let dev_actions = ui::hstack(mtm, 6.0);
+        let clear_device_btn = ui::button(mtm, "清除选择", Some(&target), sel!(clearDevice:));
+        clear_device_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
         let toggle_unnamed_btn = ui::button(mtm, "显示未命名设备", Some(&target), sel!(toggleShowUnnamed:));
         toggle_unnamed_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
-        dev_hdr.addArrangedSubview(&toggle_unnamed_btn);
+        dev_actions.addArrangedSubview(&clear_device_btn);
+        dev_actions.addArrangedSubview(&toggle_unnamed_btn);
+        let dev_hdr = ui::section_header_row(mtm, "监测设备", Some(&dev_actions));
         page0.addArrangedSubview(&dev_hdr);
         ui::pin_full_width(&dev_hdr, &page0);
-
-        let (sel_card, sel_stack) = ui::grouped_card(mtm);
-        let sel_right = ui::hstack(mtm, 8.0);
-        let selected_device_value = ui::caption_label(mtm, "未选择");
-        let clear_device_btn = ui::button(mtm, "清除", Some(&target), sel!(clearDevice:));
-        clear_device_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
-        sel_right.addArrangedSubview(&selected_device_value);
-        sel_right.addArrangedSubview(&clear_device_btn);
-        let sel_row = ui::form_row(mtm, "当前已选设备", None, &sel_right);
-        ui::add_card_row(mtm, &sel_stack, false, &sel_row);
-        page0.addArrangedSubview(&sel_card);
-        ui::pin_full_width(&sel_card, &page0);
 
         let (dev_list_container, device_list_card) = ui::grouped_card(mtm);
         page0.addArrangedSubview(&dev_list_container);
         ui::pin_full_width(&dev_list_container, &page0);
 
         // ===== Page 1: 距离与时间 =====
-        let page1 = ui::vstack(mtm, 10.0);
-        page1.addArrangedSubview(&ui::section_label(mtm, "距离预设"));
+        let page1 = ui::vstack(mtm, 8.0);
+        let p1_hdr1 = ui::section_header_row(mtm, "距离预设", None);
+        page1.addArrangedSubview(&p1_hdr1);
+        ui::pin_full_width(&p1_hdr1, &page1);
         let (preset_card, preset_stack) = ui::grouped_card(mtm);
         let preset_row = ui::hstack(mtm, 10.0);
         for (idx, preset) in DistancePreset::ALL.iter().enumerate() {
@@ -485,7 +484,9 @@ impl SettingsWindow {
         page1.addArrangedSubview(&preset_card);
         ui::pin_full_width(&preset_card, &page1);
 
-        page1.addArrangedSubview(&ui::section_label(mtm, "信号阈值"));
+        let p1_hdr2 = ui::section_header_row(mtm, "信号阈值", None);
+        page1.addArrangedSubview(&p1_hdr2);
+        ui::pin_full_width(&p1_hdr2, &page1);
         let (thresh_card, thresh_stack) = ui::grouped_card(mtm);
 
         let unlock_box = ui::vstack(mtm, 8.0);
@@ -544,7 +545,9 @@ impl SettingsWindow {
         page1.addArrangedSubview(&thresh_card);
         ui::pin_full_width(&thresh_card, &page1);
 
-        page1.addArrangedSubview(&ui::section_label(mtm, "防抖与超时"));
+        let p1_hdr3 = ui::section_header_row(mtm, "防抖与超时", None);
+        page1.addArrangedSubview(&p1_hdr3);
+        ui::pin_full_width(&p1_hdr3, &page1);
         let (timing_card, timing_stack) = ui::grouped_card(mtm);
         let mk_stepper = |title: &str, min: f64, max: f64, inc: f64, val: f64, action, add_sep| {
             let right = ui::hstack(mtm, 8.0);
@@ -577,8 +580,10 @@ impl SettingsWindow {
         ui::pin_full_width(&timing_card, &page1);
 
         // ===== Page 2: 安全与解锁 =====
-        let page2 = ui::vstack(mtm, 10.0);
-        page2.addArrangedSubview(&ui::section_label(mtm, "自动解锁"));
+        let page2 = ui::vstack(mtm, 8.0);
+        let p2_hdr1 = ui::section_header_row(mtm, "自动解锁", None);
+        page2.addArrangedSubview(&p2_hdr1);
+        ui::pin_full_width(&p2_hdr1, &page2);
         let (sec_card, sec_stack) = ui::grouped_card(mtm);
         let auto_unlock_switch = ui::switch_control(mtm, false, Some(&target), sel!(toggleAutoUnlock:));
         let auto_row = ui::form_row(
@@ -600,7 +605,9 @@ impl SettingsWindow {
         page2.addArrangedSubview(&sec_card);
         ui::pin_full_width(&sec_card, &page2);
 
-        page2.addArrangedSubview(&ui::section_label(mtm, "钥匙串登录密码"));
+        let p2_hdr2 = ui::section_header_row(mtm, "钥匙串登录密码", None);
+        page2.addArrangedSubview(&p2_hdr2);
+        ui::pin_full_width(&p2_hdr2, &page2);
         let (pw_card, pw_stack) = ui::grouped_card(mtm);
         let pw_input_row = ui::hstack(mtm, 8.0);
         let pw_field = ui::secure_field(mtm, "输入 Mac 登录密码");
@@ -624,8 +631,10 @@ impl SettingsWindow {
         page2.addArrangedSubview(&unlock_result_label);
 
         // ===== Page 3: 权限与诊断 =====
-        let page3 = ui::vstack(mtm, 10.0);
-        page3.addArrangedSubview(&ui::section_label(mtm, "系统权限"));
+        let page3 = ui::vstack(mtm, 8.0);
+        let p3_hdr1 = ui::section_header_row(mtm, "系统权限", None);
+        page3.addArrangedSubview(&p3_hdr1);
+        ui::pin_full_width(&p3_hdr1, &page3);
         let (perm_card, perm_stack) = ui::grouped_card(mtm);
         let mk_perm = |title: &str, subtitle: &str, action, add_sep| {
             let right = ui::hstack(mtm, 10.0);
@@ -644,7 +653,9 @@ impl SettingsWindow {
         page3.addArrangedSubview(&perm_card);
         ui::pin_full_width(&perm_card, &page3);
 
-        page3.addArrangedSubview(&ui::section_label(mtm, "运行诊断"));
+        let p3_hdr2 = ui::section_header_row(mtm, "运行诊断", None);
+        page3.addArrangedSubview(&p3_hdr2);
+        ui::pin_full_width(&p3_hdr2, &page3);
         let (diag_card, diag_stack) = ui::grouped_card(mtm);
         let diag_event_label = ui::mono_caption(mtm, "最近事件：—");
         ui::add_card_row(mtm, &diag_stack, false, &diag_event_label);
@@ -662,7 +673,7 @@ impl SettingsWindow {
             ui::pin_full_width(pv, &body_host);
         }
 
-        scroll.setDocumentView(Some(&body_host));
+        scroll.setDocumentView(Some(&flipped_doc));
         outer.addArrangedSubview(&scroll);
         ui::pin_full_width(&scroll, &outer);
 
@@ -675,9 +686,9 @@ impl SettingsWindow {
                     outer.bottomAnchor().constraintEqualToAnchor(&content.bottomAnchor()),
                     outer.leadingAnchor().constraintEqualToAnchor(&content.leadingAnchor()),
                     outer.trailingAnchor().constraintEqualToAnchor(&content.trailingAnchor()),
-                    body_host.leadingAnchor().constraintEqualToAnchor(&doc_clip.leadingAnchor()),
-                    body_host.trailingAnchor().constraintEqualToAnchor(&doc_clip.trailingAnchor()),
-                    body_host.topAnchor().constraintEqualToAnchor(&doc_clip.topAnchor()),
+                    flipped_doc.leadingAnchor().constraintEqualToAnchor(&doc_clip.leadingAnchor()),
+                    flipped_doc.trailingAnchor().constraintEqualToAnchor(&doc_clip.trailingAnchor()),
+                    flipped_doc.topAnchor().constraintEqualToAnchor(&doc_clip.topAnchor()),
                 ]),
             );
         }
@@ -695,7 +706,6 @@ impl SettingsWindow {
             login_item_switch,
             login_item_status,
             wake_switch,
-            selected_device_value,
             clear_device_btn,
             device_list_card,
             toggle_unnamed_btn,
@@ -794,10 +804,16 @@ impl SettingsWindow {
         // Page 0
         self.login_item_switch
             .setState(if model.launch_at_login { 1 } else { 0 });
-        set_text(&self.login_item_status, &model.launch_at_login_status_text);
+        let login_hint = if model.launch_at_login_status_text == "未启用"
+            || model.launch_at_login_status_text == "已启用"
+        {
+            ""
+        } else {
+            model.launch_at_login_status_text.as_str()
+        };
+        set_text(&self.login_item_status, login_hint);
         self.wake_switch
             .setState(if model.settings.wake_on_proximity { 1 } else { 0 });
-        set_text(&self.selected_device_value, model.selected_device_name());
         self.clear_device_btn
             .setHidden(model.settings.selected_device_id.is_none());
 

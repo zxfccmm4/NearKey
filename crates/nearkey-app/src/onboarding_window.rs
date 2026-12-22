@@ -149,7 +149,19 @@ impl OnboardingWindow {
         scroll.setDrawsBackground(false);
         scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
 
-        let root = ui::padded_stack(mtm, 12.0, 22.0);
+        let root = ui::vstack(mtm, 10.0);
+        let flipped_doc = ui::NKFlippedView::new(mtm);
+        flipped_doc.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let root_inset = ui::inset_box(mtm, &root, 20.0, 24.0, 24.0, 24.0);
+        flipped_doc.addSubview(&root_inset);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                root_inset.topAnchor().constraintEqualToAnchor(&flipped_doc.topAnchor()),
+                root_inset.bottomAnchor().constraintEqualToAnchor(&flipped_doc.bottomAnchor()),
+                root_inset.leadingAnchor().constraintEqualToAnchor(&flipped_doc.leadingAnchor()),
+                root_inset.trailingAnchor().constraintEqualToAnchor(&flipped_doc.trailingAnchor()),
+            ]),
+        );
 
         let header = ui::hstack(mtm, 14.0);
         header.addArrangedSubview(&ui::icon_badge(
@@ -257,7 +269,7 @@ impl OnboardingWindow {
         root.addArrangedSubview(&done_row);
         ui::pin_full_width(&done_row, &root);
 
-        scroll.setDocumentView(Some(&root));
+        scroll.setDocumentView(Some(&flipped_doc));
         if let Some(content) = window.contentView() {
             content.addSubview(&scroll);
             let doc_clip = scroll.contentView();
@@ -267,9 +279,9 @@ impl OnboardingWindow {
                     scroll.bottomAnchor().constraintEqualToAnchor(&content.bottomAnchor()),
                     scroll.leadingAnchor().constraintEqualToAnchor(&content.leadingAnchor()),
                     scroll.trailingAnchor().constraintEqualToAnchor(&content.trailingAnchor()),
-                    root.leadingAnchor().constraintEqualToAnchor(&doc_clip.leadingAnchor()),
-                    root.trailingAnchor().constraintEqualToAnchor(&doc_clip.trailingAnchor()),
-                    root.topAnchor().constraintEqualToAnchor(&doc_clip.topAnchor()),
+                    flipped_doc.leadingAnchor().constraintEqualToAnchor(&doc_clip.leadingAnchor()),
+                    flipped_doc.trailingAnchor().constraintEqualToAnchor(&doc_clip.trailingAnchor()),
+                    flipped_doc.topAnchor().constraintEqualToAnchor(&doc_clip.topAnchor()),
                 ]),
             );
         }

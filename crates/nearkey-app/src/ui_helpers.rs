@@ -2,14 +2,71 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{class, msg_send};
+use objc2::{class, define_class, msg_send, MainThreadOnly};
 use objc2_app_kit::{
     NSBezelStyle, NSButton, NSColor, NSFont, NSImage, NSImageSymbolConfiguration, NSImageView,
     NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation, NSLineBreakMode,
     NSSecureTextField, NSStackView, NSSwitch, NSTextAlignment, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView,
 };
-use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSString};
+use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSString};
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "NKFlippedView"]
+    pub struct NKFlippedView;
+
+    unsafe impl NSObjectProtocol for NKFlippedView {}
+
+    impl NKFlippedView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl NKFlippedView {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(());
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Wraps any view with explicit Auto Layout insets (avoids `NSStackView.edgeInsets` quirks).
+pub fn inset_box(
+    mtm: MainThreadMarker,
+    child: &NSView,
+    top: f64,
+    left: f64,
+    bottom: f64,
+    right: f64,
+) -> Retained<NSView> {
+    let wrap = NSView::new(mtm);
+    wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
+    wrap.addSubview(child);
+    let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
+        &[
+            eq_anchor_const(&child.topAnchor(), &wrap.topAnchor(), top),
+            eq_anchor_const(&child.bottomAnchor(), &wrap.bottomAnchor(), -bottom),
+            eq_anchor_const(&child.leadingAnchor(), &wrap.leadingAnchor(), left),
+            eq_anchor_const(&child.trailingAnchor(), &wrap.trailingAnchor(), -right),
+        ],
+    ));
+    wrap
+}
+
+/// Apple System Settings–style section header aligned with the text inside grouped cards.
+pub fn section_header_row(mtm: MainThreadMarker, title: &str, trailing: Option<&NSView>) -> Retained<NSView> {
+    let row = hstack(mtm, 8.0);
+    row.addArrangedSubview(&section_label(mtm, title));
+    if let Some(t) = trailing {
+        row.addArrangedSubview(&spacer(mtm));
+        row.addArrangedSubview(t);
+    }
+    inset_box(mtm, &row, 6.0, 14.0, 2.0, 2.0)
+}
 
 extern "C" {
     static NSFontWeightMedium: f64;
@@ -241,10 +298,10 @@ pub fn grouped_card(mtm: MainThreadMarker) -> (Retained<NSView>, Retained<NSStac
     container.setWantsLayer(true);
     if let Some(layer) = container.layer() {
         unsafe {
-            let _: () = msg_send![&*layer, setCornerRadius: 10.0_f64];
-            let _: () = msg_send![&*layer, setBorderWidth: 0.75_f64];
+            let _: () = msg_send![&*layer, setCornerRadius: 12.0_f64];
+            let _: () = msg_send![&*layer, setBorderWidth: 0.5_f64];
             let bg = NSColor::controlBackgroundColor();
-            let border = with_alpha(&NSColor::separatorColor(), 0.45);
+            let border = with_alpha(&NSColor::separatorColor(), 0.28);
             layer.setBackgroundColor(Some(&bg.CGColor()));
             layer.setBorderColor(Some(&border.CGColor()));
         }
@@ -274,25 +331,15 @@ pub fn add_card_row(mtm: MainThreadMarker, card_stack: &NSStackView, add_sep: bo
             &objc2_foundation::NSArray::from_retained_slice(&[
                 sep.topAnchor().constraintEqualToAnchor(&sep_wrap.topAnchor()),
                 sep.bottomAnchor().constraintEqualToAnchor(&sep_wrap.bottomAnchor()),
-                eq_anchor_const(&sep.leadingAnchor(), &sep_wrap.leadingAnchor(), 16.0),
-                eq_anchor_const(&sep.trailingAnchor(), &sep_wrap.trailingAnchor(), -16.0),
+                eq_anchor_const(&sep.leadingAnchor(), &sep_wrap.leadingAnchor(), 14.0),
+                eq_anchor_const(&sep.trailingAnchor(), &sep_wrap.trailingAnchor(), -14.0),
             ]),
         );
         card_stack.addArrangedSubview(&sep_wrap);
         pin_full_width(&sep_wrap, card_stack);
     }
 
-    let row_wrap = NSView::new(mtm);
-    row_wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
-    row_wrap.addSubview(content);
-    let _ = NSLayoutConstraint::activateConstraints(
-        &objc2_foundation::NSArray::from_retained_slice(&[
-            eq_anchor_const(&content.topAnchor(), &row_wrap.topAnchor(), 11.0),
-            eq_anchor_const(&content.bottomAnchor(), &row_wrap.bottomAnchor(), -11.0),
-            eq_anchor_const(&content.leadingAnchor(), &row_wrap.leadingAnchor(), 16.0),
-            eq_anchor_const(&content.trailingAnchor(), &row_wrap.trailingAnchor(), -16.0),
-        ]),
-    );
+    let row_wrap = inset_box(mtm, content, 11.0, 14.0, 11.0, 14.0);
     card_stack.addArrangedSubview(&row_wrap);
     pin_full_width(&row_wrap, card_stack);
 }
@@ -314,17 +361,6 @@ pub fn form_row(
     row.addArrangedSubview(&spacer(mtm));
     row.addArrangedSubview(trailing);
     row
-}
-
-pub fn padded_stack(mtm: MainThreadMarker, spacing: f64, inset: f64) -> Retained<NSStackView> {
-    let stack = vstack(mtm, spacing);
-    stack.setEdgeInsets(NSEdgeInsets {
-        top: inset,
-        left: inset,
-        bottom: inset,
-        right: inset,
-    });
-    stack
 }
 
 /// Simple visual RSSI signal bar (4 rounded bars).
