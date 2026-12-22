@@ -294,9 +294,9 @@ impl StatusMenuController {
             "pause.circle"
         } else {
             match model.presence {
-                Presence::Near => "lock.open.fill",
-                Presence::Away => "lock.fill",
-                Presence::Unknown => "lock.circle",
+                Presence::Near => "key.radiowaves.forward.fill",
+                Presence::Away => "key.radiowaves.forward",
+                Presence::Unknown => "dot.radiowaves.left.and.right",
             }
         };
         if let Some(btn) = self.status_item.button(mtm) {
@@ -331,9 +331,9 @@ impl StatusMenuController {
                 ("pause.circle.fill", NSColor::systemOrangeColor())
             } else {
                 match model.presence {
-                    Presence::Near => ("lock.open.fill", NSColor::systemGreenColor()),
-                    Presence::Away => ("lock.fill", NSColor::systemRedColor()),
-                    Presence::Unknown => ("lock.circle.fill", NSColor::systemGrayColor()),
+                    Presence::Near => ("key.radiowaves.forward.fill", NSColor::systemGreenColor()),
+                    Presence::Away => ("key.radiowaves.forward", NSColor::systemRedColor()),
+                    Presence::Unknown => ("dot.radiowaves.left.and.right", NSColor::systemGrayColor()),
                 }
             };
             iv.badge_slot.addSubview(&ui::icon_badge(mtm, badge_sym, 44.0, &tint));

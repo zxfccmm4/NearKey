@@ -927,9 +927,9 @@ impl SettingsWindow {
                 ("pause.circle.fill", NSColor::systemOrangeColor())
             } else {
                 match model.presence {
-                    Presence::Near => ("lock.open.fill", NSColor::systemGreenColor()),
-                    Presence::Away => ("lock.fill", NSColor::systemRedColor()),
-                    Presence::Unknown => ("lock.circle.fill", NSColor::systemGrayColor()),
+                    Presence::Near => ("key.radiowaves.forward.fill", NSColor::systemGreenColor()),
+                    Presence::Away => ("key.radiowaves.forward", NSColor::systemRedColor()),
+                    Presence::Unknown => ("dot.radiowaves.left.and.right", NSColor::systemGrayColor()),
                 }
             };
             self.hero_badge_slot
