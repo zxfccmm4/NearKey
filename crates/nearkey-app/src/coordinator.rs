@@ -242,6 +242,10 @@ impl Coordinator {
             run_on_main_async(|| {
                 with_coordinator(Coordinator::show_onboarding);
             });
+        } else if std::env::args().any(|a| a == "--settings") {
+            run_on_main_async(|| {
+                with_coordinator(Coordinator::show_settings);
+            });
         }
     }
 

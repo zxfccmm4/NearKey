@@ -44,6 +44,14 @@ define_class!(
         fn should_terminate_after_last_window_closed(&self, _sender: &NSApplication) -> bool {
             false
         }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _sender: &NSApplication, has_visible: bool) -> bool {
+            if !has_visible {
+                coordinator::with_coordinator(coordinator::Coordinator::show_settings);
+            }
+            true
+        }
     }
 );
 
