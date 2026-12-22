@@ -319,6 +319,12 @@ impl Coordinator {
         }
     }
 
+    pub fn refresh_settings_only(&self) {
+        if let Some(ref win) = self.settings_window {
+            win.refresh(self.mtm, &self.model);
+        }
+    }
+
     fn handle_ble_state(&mut self, state: i64) {
         match state {
             5 => {
@@ -536,13 +542,6 @@ impl Coordinator {
         self.engine.update_config(candidate);
         self.refresh_ui();
         true
-    }
-
-    pub fn select_device_at_index(&mut self, index: usize) {
-        let Some(device) = self.model.discovered.get(index).cloned() else {
-            return;
-        };
-        self.select_device(device);
     }
 
     pub fn select_device(&mut self, device: DiscoveredDevice) {

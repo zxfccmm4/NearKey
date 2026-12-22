@@ -1,4 +1,4 @@
-//! Native AppKit 5-step onboarding wizard window.
+//! Clean macOS System Settings–style 5-step onboarding wizard.
 
 use crate::coordinator::{with_coordinator, Coordinator};
 use crate::permissions;
@@ -9,16 +9,17 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSScrollView, NSSecureTextField, NSStackView, NSTextField, NSWindow,
-    NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSScrollView, NSSecureTextField, NSStackView, NSTextField,
+    NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSEdgeInsets, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 use std::cell::RefCell;
 
 struct OnboardingTargetIvars {
     password_field: RefCell<Option<Retained<NSSecureTextField>>>,
+    visible_device_ids: RefCell<Vec<String>>,
 }
 
 define_class!(
@@ -66,8 +67,21 @@ define_class!(
         #[unsafe(method(selectDeviceByTag:))]
         fn select_device_by_tag(&self, sender: &objc2_app_kit::NSButton) {
             let idx = sender.tag();
-            if idx >= 0 {
-                with_coordinator(|c| c.select_device_at_index(idx as usize));
+            if idx < 0 {
+                return;
+            }
+            let target_id = self
+                .ivars()
+                .visible_device_ids
+                .borrow()
+                .get(idx as usize)
+                .cloned();
+            if let Some(id) = target_id {
+                with_coordinator(|c| {
+                    if let Some(dev) = c.model.discovered.iter().find(|d| d.id == id).cloned() {
+                        c.select_device(dev);
+                    }
+                });
             }
         }
 
@@ -92,6 +106,7 @@ impl NKOnboardingTarget {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(OnboardingTargetIvars {
             password_field: RefCell::new(None),
+            visible_device_ids: RefCell::new(Vec::new()),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -112,7 +127,7 @@ pub struct OnboardingWindow {
 impl OnboardingWindow {
     pub fn new(mtm: MainThreadMarker) -> Self {
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
-        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(680.0, 720.0));
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(620.0, 660.0));
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
@@ -123,6 +138,7 @@ impl OnboardingWindow {
             )
         };
         window.setTitle(&NSString::from_str("欢迎使用 NearKey"));
+        window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
         unsafe { window.setReleasedWhenClosed(false) };
         window.center();
 
@@ -133,112 +149,107 @@ impl OnboardingWindow {
         scroll.setDrawsBackground(false);
         scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
 
-        let root = ui::vstack(mtm, 14.0);
-        root.setEdgeInsets(NSEdgeInsets {
-            top: 22.0,
-            left: 24.0,
-            bottom: 24.0,
-            right: 24.0,
-        });
+        let root = ui::padded_stack(mtm, 12.0, 22.0);
 
-        root.addArrangedSubview(&ui::title_label(mtm, "欢迎使用 NearKey"));
-        root.addArrangedSubview(&ui::subtitle_label(
+        let header = ui::hstack(mtm, 14.0);
+        header.addArrangedSubview(&ui::icon_badge(
             mtm,
-            "5 步完成配置。完成前 NearKey 不会碰你的屏幕。",
+            "key.radiowaves.forward.fill",
+            44.0,
+            &NSColor::controlAccentColor(),
         ));
+        let title_col = ui::vstack(mtm, 2.0);
+        title_col.addArrangedSubview(&ui::title_label(mtm, "欢迎使用 NearKey"));
+        title_col.addArrangedSubview(&ui::caption_label(
+            mtm,
+            "完成以下 5 步即可开始自动锁屏；自动解锁默认关闭。",
+        ));
+        header.addArrangedSubview(&title_col);
+        root.addArrangedSubview(&header);
 
-        // Step 1
-        let (c1, b1) = ui::card(mtm, "1. 打开蓝牙");
-        b1.addArrangedSubview(&ui::body_label(
-            mtm,
-            "NearKey 用 BLE 广播信号强度判断你的 iPhone / Apple Watch 离桌子多远。",
-        ));
-        let s1_row = ui::hstack(mtm, 10.0);
-        s1_row.addArrangedSubview(&ui::button(
-            mtm,
-            "请求蓝牙权限 / 重试扫描",
-            Some(&target),
-            sel!(requestBluetooth:),
-        ));
-        let step1_status = ui::caption_label(mtm, "✗ 未授权");
-        s1_row.addArrangedSubview(&step1_status);
-        b1.addArrangedSubview(&s1_row);
-        root.addArrangedSubview(&c1);
-        ui::pin_full_width(&c1, &root);
+        // Steps 1–3 in one grouped card
+        root.addArrangedSubview(&ui::section_label(mtm, "权限与密码"));
+        let (perm_card, perm_stack) = ui::grouped_card(mtm);
 
-        // Step 2
-        let (c2, b2) = ui::card(mtm, "2. 授予辅助功能与 Post Event 权限");
-        b2.addArrangedSubview(&ui::body_label(
-            mtm,
-            "自动解锁需要往 macOS 的锁屏密码框输入登录密码，所以需要这两个独立权限。",
-        ));
-        let s2_row = ui::hstack(mtm, 8.0);
-        s2_row.addArrangedSubview(&ui::button(
-            mtm,
-            "打开辅助功能设置",
-            Some(&target),
-            sel!(openAccessibility:),
-        ));
-        s2_row.addArrangedSubview(&ui::button(
-            mtm,
-            "打开 Post Event 设置",
-            Some(&target),
-            sel!(openPostEvent:),
-        ));
-        b2.addArrangedSubview(&s2_row);
-        let step2_status = ui::mono_caption(mtm, "辅助功能：✗   Post Event：✗");
-        b2.addArrangedSubview(&step2_status);
-        root.addArrangedSubview(&c2);
-        ui::pin_full_width(&c2, &root);
+        let s1_right = ui::hstack(mtm, 8.0);
+        let step1_status = ui::caption_label(mtm, "✗");
+        let s1_btn = ui::button(mtm, "请求蓝牙", Some(&target), sel!(requestBluetooth:));
+        s1_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
+        s1_right.addArrangedSubview(&step1_status);
+        s1_right.addArrangedSubview(&s1_btn);
+        let s1 = ui::form_row(mtm, "1. 开启蓝牙", Some("检测附近设备广播信号"), &s1_right);
+        ui::add_card_row(mtm, &perm_stack, false, &s1);
 
-        // Step 3
-        let (c3, b3) = ui::card(mtm, "3. 保存登录密码到钥匙串");
-        b3.addArrangedSubview(&ui::body_label(
-            mtm,
-            "密码只存本机登录钥匙串（AfterFirstUnlockThisDeviceOnly），不写日志、不上传。",
-        ));
+        let s2_right = ui::hstack(mtm, 6.0);
+        let step2_status = ui::caption_label(mtm, "✗");
+        let ax_btn = ui::button(mtm, "辅助功能", Some(&target), sel!(openAccessibility:));
+        ax_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
+        let pe_btn = ui::button(mtm, "Post Event", Some(&target), sel!(openPostEvent:));
+        pe_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
+        s2_right.addArrangedSubview(&step2_status);
+        s2_right.addArrangedSubview(&ax_btn);
+        s2_right.addArrangedSubview(&pe_btn);
+        let s2 = ui::form_row(mtm, "2. 解锁权限", Some("辅助功能 + Post Event 均需授权"), &s2_right);
+        ui::add_card_row(mtm, &perm_stack, true, &s2);
+
+        let s3_box = ui::vstack(mtm, 8.0);
+        let s3_top = ui::hstack(mtm, 8.0);
+        s3_top.addArrangedSubview(&ui::body_label(mtm, "3. 保存登录密码（仅存本机钥匙串）"));
+        s3_top.addArrangedSubview(&ui::spacer(mtm));
+        let step3_status = ui::caption_label(mtm, "✗ 未保存");
+        s3_top.addArrangedSubview(&step3_status);
         let s3_row = ui::hstack(mtm, 8.0);
         let pw_field = ui::secure_field(mtm, "Mac 登录密码");
+        let save_btn = ui::button(mtm, "保存", Some(&target), sel!(savePassword:));
+        save_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
         s3_row.addArrangedSubview(&pw_field);
-        s3_row.addArrangedSubview(&ui::button(mtm, "保存", Some(&target), sel!(savePassword:)));
+        s3_row.addArrangedSubview(&save_btn);
         *target.ivars().password_field.borrow_mut() = Some(pw_field);
-        b3.addArrangedSubview(&s3_row);
-        ui::pin_full_width(&s3_row, &b3);
-        let step3_status = ui::caption_label(mtm, "✗ 尚未保存");
-        b3.addArrangedSubview(&step3_status);
-        root.addArrangedSubview(&c3);
-        ui::pin_full_width(&c3, &root);
+        s3_box.addArrangedSubview(&s3_top);
+        ui::pin_full_width(&s3_top, &s3_box);
+        s3_box.addArrangedSubview(&s3_row);
+        ui::pin_full_width(&s3_row, &s3_box);
+        ui::add_card_row(mtm, &perm_stack, true, &s3_box);
 
-        // Step 4
-        let (c4, b4) = ui::card(mtm, "4. 选择你的设备");
-        let step4_status = ui::caption_label(mtm, "当前：未选择设备");
-        b4.addArrangedSubview(&step4_status);
-        let device_list_stack = ui::vstack(mtm, 6.0);
-        b4.addArrangedSubview(&device_list_stack);
-        ui::pin_full_width(&device_list_stack, &b4);
-        root.addArrangedSubview(&c4);
-        ui::pin_full_width(&c4, &root);
+        root.addArrangedSubview(&perm_card);
+        ui::pin_full_width(&perm_card, &root);
 
-        // Step 5
-        let (c5, b5) = ui::card(mtm, "5. 选一个距离预设");
-        let s5_row = ui::hstack(mtm, 8.0);
+        // Step 4: Device
+        let s4_hdr = ui::hstack(mtm, 8.0);
+        s4_hdr.addArrangedSubview(&ui::section_label(mtm, "4. 选择你的设备（仅显示命名设备）"));
+        s4_hdr.addArrangedSubview(&ui::spacer(mtm));
+        let step4_status = ui::caption_label(mtm, "未选择");
+        s4_hdr.addArrangedSubview(&step4_status);
+        root.addArrangedSubview(&s4_hdr);
+        ui::pin_full_width(&s4_hdr, &root);
+
+        let (dev_card, device_list_stack) = ui::grouped_card(mtm);
+        root.addArrangedSubview(&dev_card);
+        ui::pin_full_width(&dev_card, &root);
+
+        // Step 5: Preset
+        root.addArrangedSubview(&ui::section_label(mtm, "5. 距离预设"));
+        let (preset_card, preset_stack) = ui::grouped_card(mtm);
+        let p_box = ui::vstack(mtm, 8.0);
+        let p_row = ui::hstack(mtm, 8.0);
         for (idx, preset) in DistancePreset::ALL.iter().enumerate() {
             let btn = ui::button(mtm, preset.title(), Some(&target), sel!(selectPreset:));
             btn.setTag(idx as isize);
-            s5_row.addArrangedSubview(&btn);
+            p_row.addArrangedSubview(&btn);
         }
-        b5.addArrangedSubview(&s5_row);
-        let step5_status = ui::caption_label(mtm, "解锁阈值 -60 / 锁定阈值 -80 dBm");
-        b5.addArrangedSubview(&step5_status);
-        root.addArrangedSubview(&c5);
-        ui::pin_full_width(&c5, &root);
-
-        root.addArrangedSubview(&ui::caption_label(
-            mtm,
-            "自动解锁默认关闭——想要「回来即解锁」，请到 设置 → 解锁 里手动打开。",
-        ));
+        p_row.addArrangedSubview(&ui::spacer(mtm));
+        let step5_status = ui::caption_label(mtm, "解锁 -60 / 锁定 -80 dBm");
+        p_box.addArrangedSubview(&p_row);
+        p_box.addArrangedSubview(&step5_status);
+        ui::add_card_row(mtm, &preset_stack, false, &p_box);
+        root.addArrangedSubview(&preset_card);
+        ui::pin_full_width(&preset_card, &root);
 
         let done_row = ui::hstack(mtm, 8.0);
+        done_row.addArrangedSubview(&ui::caption_label(
+            mtm,
+            "稍后可在菜单栏 → 设置中继续微调阈值与开机自启。",
+        ));
         done_row.addArrangedSubview(&ui::spacer(mtm));
         let done_btn = ui::button(mtm, "完成，开始使用", Some(&target), sel!(finish:));
         done_btn.setKeyEquivalent(&NSString::from_str("\r"));
@@ -285,75 +296,107 @@ impl OnboardingWindow {
     }
 
     pub fn refresh(&self, mtm: MainThreadMarker, model: &AppModel) {
-        let set_text = |lbl: &NSTextField, text: &str| {
+        let set_status = |lbl: &NSTextField, ok: bool, text: &str| {
             lbl.setStringValue(&NSString::from_str(text));
+            let ok_color = if ok {
+                NSColor::systemGreenColor()
+            } else {
+                NSColor::secondaryLabelColor()
+            };
+            lbl.setTextColor(Some(&ok_color));
         };
-        set_text(
+        set_status(
             &self.step1_status,
+            model.is_bluetooth_allowed(),
             &format!(
                 "{} {}",
                 if model.is_bluetooth_allowed() { "✓" } else { "✗" },
                 model.bluetooth_auth_text()
             ),
         );
-        set_text(
+        let both_perm = model.accessibility_trusted && model.post_event_access;
+        set_status(
             &self.step2_status,
+            both_perm,
             &format!(
-                "辅助功能：{}   Post Event：{}",
+                "{} 辅助 · {} 事件",
                 if model.accessibility_trusted { "✓" } else { "✗" },
                 if model.post_event_access { "✓" } else { "✗" },
             ),
         );
-        set_text(
+        set_status(
             &self.step3_status,
-            if model.has_password { "✓ 已保存到钥匙串" } else { "✗ 尚未保存" },
+            model.has_password,
+            if model.has_password { "✓ 已保存" } else { "✗ 未保存" },
         );
-        set_text(
-            &self.step4_status,
-            &format!("当前：{}", model.selected_device_name()),
-        );
-        set_text(
-            &self.step5_status,
-            &format!(
-                "解锁阈值 {} / 锁定阈值 {} dBm；之后可在设置里用「当前 RSSI」校准。",
-                model.settings.proximity.unlock_rssi, model.settings.proximity.lock_rssi
-            ),
-        );
+        self.step4_status
+            .setStringValue(&NSString::from_str(model.selected_device_name()));
+        self.step5_status.setStringValue(&NSString::from_str(&format!(
+            "当前阈值：解锁 ≥ {} dBm / 锁定 ≤ {} dBm",
+            model.settings.proximity.unlock_rssi, model.settings.proximity.lock_rssi
+        )));
 
-        let sig = model
+        let named: Vec<_> = model
             .discovered
             .iter()
-            .take(10)
-            .map(|d| format!("{}:{}:{}", d.id, d.name, d.rssi))
-            .collect::<Vec<_>>()
-            .join("|");
+            .filter(|d| d.is_named || model.settings.selected_device_id.as_deref() == Some(d.id.as_str()))
+            .take(8)
+            .cloned()
+            .collect();
+        let sig = format!(
+            "{}:{}",
+            model.settings.selected_device_id.as_deref().unwrap_or(""),
+            named
+                .iter()
+                .map(|d| format!("{}:{}:{}", d.id, d.name, d.rssi))
+                .collect::<Vec<_>>()
+                .join("|")
+        );
         if *self.last_device_signature.borrow() != sig {
             *self.last_device_signature.borrow_mut() = sig;
+            *self.target.ivars().visible_device_ids.borrow_mut() =
+                named.iter().map(|d| d.id.clone()).collect();
+
             let views = self.device_list_stack.arrangedSubviews();
             for i in (0..views.count()).rev() {
                 let v = views.objectAtIndex(i);
                 self.device_list_stack.removeArrangedSubview(&v);
                 v.removeFromSuperview();
             }
-            if model.discovered.is_empty() {
-                self.device_list_stack
-                    .addArrangedSubview(&ui::caption_label(mtm, "正在扫描附近 BLE 设备…"));
+            if named.is_empty() {
+                let empty = ui::caption_label(mtm, "正在扫描附近的有名称设备…");
+                ui::add_card_row(mtm, &self.device_list_stack, false, &empty);
             } else {
-                for (idx, dev) in model.discovered.iter().take(10).enumerate() {
-                    let row = ui::hstack(mtm, 8.0);
+                for (idx, dev) in named.iter().enumerate() {
+                    let is_selected = model.settings.selected_device_id.as_deref() == Some(dev.id.as_str());
+                    let row = ui::hstack(mtm, 10.0);
+                    let icon_color = if is_selected {
+                        NSColor::controlAccentColor()
+                    } else {
+                        NSColor::secondaryLabelColor()
+                    };
+                    let icon = ui::sf_icon(
+                        mtm,
+                        ui::device_icon_name(&dev.name, dev.is_named),
+                        15.0,
+                        &icon_color,
+                    );
+                    row.addArrangedSubview(&icon);
                     row.addArrangedSubview(&ui::body_label(mtm, &dev.name));
                     row.addArrangedSubview(&ui::spacer(mtm));
-                    row.addArrangedSubview(&ui::mono_caption(mtm, &format!("{} dBm", dev.rssi)));
+                    row.addArrangedSubview(&ui::signal_bars(mtm, dev.rssi));
+                    row.addArrangedSubview(&ui::rssi_badge(mtm, &format!("{} dBm", dev.rssi)));
                     let btn = ui::button(
                         mtm,
-                        "选择",
+                        if is_selected { "已选择 ✓" } else { "选择" },
                         Some(&self.target),
                         sel!(selectDeviceByTag:),
                     );
+                    btn.setControlSize(objc2_app_kit::NSControlSize::Small);
                     btn.setTag(idx as isize);
+                    btn.setEnabled(!is_selected);
                     row.addArrangedSubview(&btn);
-                    self.device_list_stack.addArrangedSubview(&row);
-                    ui::pin_full_width(&row, &self.device_list_stack);
+                    ui::add_card_row(mtm, &self.device_list_stack, idx > 0, &row);
                 }
             }
         }

@@ -24,7 +24,7 @@ impl LoginItemStatus {
             LoginItemStatus::NotRegistered => "未启用",
             LoginItemStatus::Enabled => "已启用",
             LoginItemStatus::RequiresApproval => "需在系统设置中批准",
-            LoginItemStatus::NotFound => "未找到（需打包为 .app）",
+            LoginItemStatus::NotFound => "当前运行环境不可用",
             LoginItemStatus::Unknown(_) => "未知",
         }
     }
