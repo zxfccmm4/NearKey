@@ -258,11 +258,12 @@ impl NKSettingsTarget {
 pub struct SettingsWindow {
     window: Retained<NSWindow>,
     target: Retained<NKSettingsTarget>,
-    nav_rows: Vec<Retained<NSView>>,
+    nav_rows: Vec<(Retained<NSView>, Retained<NSView>, Retained<NSButton>)>,
     page_views: Vec<Retained<NSStackView>>,
     page_title_label: Retained<NSTextField>,
     // Page 0: 概览
     hero_badge_slot: Retained<NSView>,
+    hero_bars_slot: Retained<NSView>,
     hero_presence_label: Retained<NSTextField>,
     hero_device_label: Retained<NSTextField>,
     hero_rssi_label: Retained<NSTextField>,
@@ -303,6 +304,7 @@ pub struct SettingsWindow {
     diag_snapshot_label: Retained<NSTextField>,
     // Diff keys
     last_hero_state: RefCell<(Presence, bool)>,
+    last_hero_bars: RefCell<Option<i32>>,
     last_zone_key: RefCell<(i32, i32, Option<i32>)>,
     last_device_signature: RefCell<String>,
 }
@@ -372,7 +374,21 @@ impl SettingsWindow {
                 }
             }
             let inner = ui::hstack(mtm, 10.0);
-            inner.addArrangedSubview(&ui::sf_icon(mtm, sym, 14.0, &NSColor::controlAccentColor()));
+            let icon_slot = NSView::new(mtm);
+            icon_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
+            let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                &objc2_foundation::NSArray::from_retained_slice(&[
+                    ui::eq_const(&icon_slot.widthAnchor(), 22.0),
+                    ui::eq_const(&icon_slot.heightAnchor(), 22.0),
+                ]),
+            );
+            let initial_color = if idx == 0 {
+                NSColor::controlAccentColor()
+            } else {
+                NSColor::secondaryLabelColor()
+            };
+            icon_slot.addSubview(&ui::sf_icon(mtm, sym, 14.0, &initial_color));
+            inner.addArrangedSubview(&icon_slot);
             let btn = ui::button(mtm, title, Some(&target), sel!(selectNav:));
             btn.setBordered(false);
             btn.setAlignment(objc2_app_kit::NSTextAlignment::Left);
@@ -394,7 +410,7 @@ impl SettingsWindow {
             );
             side_stack.addArrangedSubview(&row_bg);
             ui::pin_full_width(&row_bg, &side_stack);
-            nav_rows.push(row_bg);
+            nav_rows.push((row_bg, icon_slot, btn));
         }
 
         let side_inset = ui::inset_box(mtm, &side_stack, 42.0, 12.0, 16.0, 12.0);
@@ -456,13 +472,24 @@ impl SettingsWindow {
         hero_text.addArrangedSubview(&hero_device_label);
 
         let hero_metrics = ui::hstack(mtm, 22.0);
-        let rssi_col = ui::vstack(mtm, 1.0);
+        let rssi_col = ui::vstack(mtm, 2.0);
         rssi_col.setAlignment(objc2_app_kit::NSLayoutAttribute::Trailing);
         rssi_col.addArrangedSubview(&ui::caption_label(mtm, "平滑信号"));
+        let hero_bars_slot = NSView::new(mtm);
+        hero_bars_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                ui::eq_const(&hero_bars_slot.widthAnchor(), 20.0),
+                ui::eq_const(&hero_bars_slot.heightAnchor(), 16.0),
+            ]),
+        );
+        let hero_rssi_line = ui::hstack(mtm, 6.0);
+        hero_rssi_line.addArrangedSubview(&hero_bars_slot);
         let hero_rssi_label = ui::rssi_badge(mtm, "—");
         hero_rssi_label.setFont(Some(&ui::mono_font(16.0)));
         hero_rssi_label.setTextColor(Some(&NSColor::labelColor()));
-        rssi_col.addArrangedSubview(&hero_rssi_label);
+        hero_rssi_line.addArrangedSubview(&hero_rssi_label);
+        rssi_col.addArrangedSubview(&hero_rssi_line);
 
         let dist_col = ui::vstack(mtm, 1.0);
         dist_col.setAlignment(objc2_app_kit::NSLayoutAttribute::Trailing);
@@ -545,13 +572,22 @@ impl SettingsWindow {
                 12.0,
             )]),
         );
-        let zone_legend = ui::hstack(mtm, 12.0);
-        zone_legend.addArrangedSubview(&ui::caption_label(mtm, "● 离开锁定区"));
-        zone_legend.addArrangedSubview(&ui::caption_label(mtm, "● 滞回防抖带"));
-        zone_legend.addArrangedSubview(&ui::caption_label(mtm, "● 靠近解锁区"));
+        let zone_scale = ui::hstack(mtm, 0.0);
+        zone_scale.addArrangedSubview(&ui::mono_caption(mtm, "-110 dBm"));
+        zone_scale.addArrangedSubview(&ui::spacer(mtm));
+        zone_scale.addArrangedSubview(&ui::mono_caption(mtm, "-70 dBm"));
+        zone_scale.addArrangedSubview(&ui::spacer(mtm));
+        zone_scale.addArrangedSubview(&ui::mono_caption(mtm, "-30 dBm"));
+
+        let zone_legend = ui::hstack(mtm, 16.0);
+        zone_legend.addArrangedSubview(&ui::colored_dot_legend(mtm, &NSColor::systemRedColor(), "离开锁定区"));
+        zone_legend.addArrangedSubview(&ui::colored_dot_legend(mtm, &NSColor::systemOrangeColor(), "滞回防抖带"));
+        zone_legend.addArrangedSubview(&ui::colored_dot_legend(mtm, &NSColor::systemGreenColor(), "靠近解锁区"));
         zone_legend.addArrangedSubview(&ui::spacer(mtm));
         zone_box.addArrangedSubview(&zone_bar_slot);
         ui::pin_full_width(&zone_bar_slot, &zone_box);
+        zone_box.addArrangedSubview(&zone_scale);
+        ui::pin_full_width(&zone_scale, &zone_box);
         zone_box.addArrangedSubview(&zone_legend);
         ui::pin_full_width(&zone_legend, &zone_box);
         ui::add_card_row(mtm, &zone_stack, false, &zone_box);
@@ -802,6 +838,7 @@ impl SettingsWindow {
             page_views,
             page_title_label,
             hero_badge_slot,
+            hero_bars_slot,
             hero_presence_label,
             hero_device_label,
             hero_rssi_label,
@@ -837,6 +874,7 @@ impl SettingsWindow {
             diag_event_label,
             diag_snapshot_label,
             last_hero_state: RefCell::new((Presence::Unknown, false)),
+            last_hero_bars: RefCell::new(None),
             last_zone_key: RefCell::new((-80, -60, None)),
             last_device_signature: RefCell::new(String::new()),
         }
@@ -848,15 +886,32 @@ impl SettingsWindow {
 
     pub fn refresh(&self, mtm: MainThreadMarker, model: &AppModel) {
         let active = self.target.ivars().selected_tab.get().min(NAV_ITEMS.len() - 1);
-        for (idx, row) in self.nav_rows.iter().enumerate() {
+        for (idx, (row, icon_slot, btn)) in self.nav_rows.iter().enumerate() {
+            let selected = idx == active;
             if let Some(layer) = row.layer() {
-                if idx == active {
-                    let bg = ui::with_alpha(&NSColor::controlAccentColor(), 0.16);
+                if selected {
+                    let bg = ui::with_alpha(&NSColor::controlAccentColor(), 0.14);
                     layer.setBackgroundColor(Some(&bg.CGColor()));
                 } else {
                     layer.setBackgroundColor(None);
                 }
             }
+            let subs = icon_slot.subviews();
+            for i in (0..subs.count()).rev() {
+                subs.objectAtIndex(i).removeFromSuperview();
+            }
+            let tint = if selected {
+                NSColor::controlAccentColor()
+            } else {
+                NSColor::secondaryLabelColor()
+            };
+            icon_slot.addSubview(&ui::sf_icon(mtm, NAV_ITEMS[idx].1, 14.0, &tint));
+            let font = if selected {
+                ui::semibold_font(13.0)
+            } else {
+                ui::system_font(13.0)
+            };
+            btn.setFont(Some(&font));
         }
         for (idx, pv) in self.page_views.iter().enumerate() {
             pv.setHidden(idx != active);
@@ -887,6 +942,17 @@ impl SettingsWindow {
             };
             self.hero_badge_slot
                 .addSubview(&ui::icon_badge(mtm, symbol, 52.0, &tint));
+        }
+
+        if *self.last_hero_bars.borrow() != model.smoothed_rssi {
+            *self.last_hero_bars.borrow_mut() = model.smoothed_rssi;
+            let subs = self.hero_bars_slot.subviews();
+            for i in (0..subs.count()).rev() {
+                subs.objectAtIndex(i).removeFromSuperview();
+            }
+            if let Some(r) = model.smoothed_rssi {
+                self.hero_bars_slot.addSubview(&ui::signal_bars(mtm, r));
+            }
         }
 
         let status_title = if model.is_paused {

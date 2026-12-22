@@ -1,4 +1,5 @@
-//! macOS 26 Control Center–style `NSPopover` menu bar panel.
+//! macOS 26 Control Center–style `NSPopover` menu bar panel with crisp
+//! SF Symbol status item and optional live RSSI readout.
 
 use crate::coordinator::{with_coordinator, Coordinator};
 use crate::settings::AppModel;
@@ -8,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSColor, NSImage, NSPopover, NSPopoverBehavior, NSStatusBar, NSStatusItem,
+    NSButton, NSColor, NSControlSize, NSPopover, NSPopoverBehavior, NSStatusBar, NSStatusItem,
     NSTextField, NSView, NSViewController,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSRectEdge, NSSize, NSString};
@@ -16,6 +17,7 @@ use std::cell::RefCell;
 
 struct PopoverIvars {
     badge_slot: Retained<NSView>,
+    bars_slot: Retained<NSView>,
     presence_label: Retained<NSTextField>,
     device_label: Retained<NSTextField>,
     rssi_label: Retained<NSTextField>,
@@ -23,6 +25,7 @@ struct PopoverIvars {
     event_label: Retained<NSTextField>,
     pause_btn: Retained<NSButton>,
     last_state: RefCell<(Presence, bool)>,
+    last_bars_rssi: RefCell<Option<i32>>,
     popover_ref: RefCell<Option<Retained<NSPopover>>>,
 }
 
@@ -125,42 +128,52 @@ impl StatusMenuController {
 
         let popover = NSPopover::new(mtm);
         popover.setBehavior(NSPopoverBehavior::Transient);
-        popover.setContentSize(NSSize::new(288.0, 232.0));
+        popover.setContentSize(NSSize::new(304.0, 236.0));
 
-        // Build popover content
         let badge_slot = NSView::new(mtm);
         badge_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
         let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
             &objc2_foundation::NSArray::from_retained_slice(&[
-                ui::eq_const(&badge_slot.widthAnchor(), 42.0),
-                ui::eq_const(&badge_slot.heightAnchor(), 42.0),
+                ui::eq_const(&badge_slot.widthAnchor(), 44.0),
+                ui::eq_const(&badge_slot.heightAnchor(), 44.0),
             ]),
         );
         badge_slot.addSubview(&ui::icon_badge(
             mtm,
             "lock.circle.fill",
-            42.0,
+            44.0,
             &NSColor::systemGrayColor(),
         ));
+
+        let bars_slot = NSView::new(mtm);
+        bars_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                ui::eq_const(&bars_slot.widthAnchor(), 20.0),
+                ui::eq_const(&bars_slot.heightAnchor(), 16.0),
+            ]),
+        );
 
         let presence_label = ui::title_label(mtm, "等待信号");
         let device_label = ui::caption_label(mtm, "未选择设备");
         let rssi_label = ui::rssi_badge(mtm, "—");
         rssi_label.setFont(Some(&ui::mono_font(13.0)));
         rssi_label.setTextColor(Some(&NSColor::labelColor()));
-        let dist_label = ui::caption_label(mtm, "估算距离 —");
-        let event_label = ui::caption_label(mtm, "最近事件 —");
+        let dist_label = ui::caption_label(mtm, "—");
+        let event_label = ui::caption_label(mtm, "最近事件：—");
 
-        let placeholder_btn = ui::button(mtm, "暂停监测", None, sel!(togglePause:));
+        let pause_btn = ui::icon_button(mtm, "暂停监测", "pause.fill", None, sel!(togglePause:));
         let target_ivars = PopoverIvars {
             badge_slot: badge_slot.clone(),
+            bars_slot: bars_slot.clone(),
             presence_label: presence_label.clone(),
             device_label: device_label.clone(),
             rssi_label: rssi_label.clone(),
             dist_label: dist_label.clone(),
             event_label: event_label.clone(),
-            pause_btn: placeholder_btn,
+            pause_btn,
             last_state: RefCell::new((Presence::Unknown, false)),
+            last_bars_rssi: RefCell::new(None),
             popover_ref: RefCell::new(None),
         };
         let target = {
@@ -180,13 +193,18 @@ impl StatusMenuController {
         let h_text = ui::vstack(mtm, 1.0);
         h_text.addArrangedSubview(&presence_label);
         h_text.addArrangedSubview(&device_label);
+
+        let h_right = ui::vstack(mtm, 2.0);
+        h_right.setAlignment(objc2_app_kit::NSLayoutAttribute::Trailing);
+        let rssi_line = ui::hstack(mtm, 5.0);
+        rssi_line.addArrangedSubview(&bars_slot);
+        rssi_line.addArrangedSubview(&rssi_label);
+        h_right.addArrangedSubview(&rssi_line);
+        h_right.addArrangedSubview(&dist_label);
+
         header.addArrangedSubview(&badge_slot);
         header.addArrangedSubview(&h_text);
         header.addArrangedSubview(&ui::spacer(mtm));
-        let h_right = ui::vstack(mtm, 1.0);
-        h_right.setAlignment(objc2_app_kit::NSLayoutAttribute::Trailing);
-        h_right.addArrangedSubview(&rssi_label);
-        h_right.addArrangedSubview(&dist_label);
         header.addArrangedSubview(&h_right);
         root.addArrangedSubview(&header);
         ui::pin_full_width(&header, &root);
@@ -194,22 +212,45 @@ impl StatusMenuController {
         // Quick action glass card
         let (act_card, act_stack) = ui::grouped_card(mtm);
         let btn_row = ui::hstack(mtm, 8.0);
-        let lock_btn = ui::button(mtm, "立即锁定", Some(&target), sel!(manualLock:));
+        let lock_btn = ui::icon_button(mtm, "立即锁定", "lock.fill", Some(&target), sel!(manualLock:));
+        lock_btn.setContentHuggingPriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        target.ivars().pause_btn.setContentHuggingPriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
         btn_row.addArrangedSubview(&lock_btn);
         btn_row.addArrangedSubview(&target.ivars().pause_btn);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                lock_btn.widthAnchor().constraintEqualToAnchor(&target.ivars().pause_btn.widthAnchor()),
+            ]),
+        );
         ui::add_card_row(mtm, &act_stack, false, &btn_row);
         ui::add_card_row(mtm, &act_stack, true, &event_label);
         root.addArrangedSubview(&act_card);
         ui::pin_full_width(&act_card, &root);
 
-        // Footer links
-        let footer = ui::hstack(mtm, 6.0);
-        let settings_btn = ui::button(mtm, "设置…", Some(&target), sel!(showSettings:));
-        settings_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
+        // Clean borderless footer links
+        let footer = ui::hstack(mtm, 10.0);
+        let settings_btn =
+            ui::icon_button(mtm, "设置…", "gearshape", Some(&target), sel!(showSettings:));
+        settings_btn.setBordered(false);
+        settings_btn.setControlSize(NSControlSize::Small);
+        settings_btn.setFont(Some(&ui::system_font(12.0)));
+
         let wizard_btn = ui::button(mtm, "向导", Some(&target), sel!(showOnboarding:));
-        wizard_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
+        wizard_btn.setBordered(false);
+        wizard_btn.setControlSize(NSControlSize::Small);
+        wizard_btn.setFont(Some(&ui::system_font(12.0)));
+
         let quit_btn = ui::button(mtm, "退出", Some(&target), sel!(quitApp:));
-        quit_btn.setControlSize(objc2_app_kit::NSControlSize::Small);
+        quit_btn.setBordered(false);
+        quit_btn.setControlSize(NSControlSize::Small);
+        quit_btn.setFont(Some(&ui::system_font(12.0)));
+
         footer.addArrangedSubview(&settings_btn);
         footer.addArrangedSubview(&wizard_btn);
         footer.addArrangedSubview(&ui::spacer(mtm));
@@ -218,7 +259,7 @@ impl StatusMenuController {
         ui::pin_full_width(&footer, &root);
 
         let vc = NSViewController::new(mtm);
-        let container = ui::inset_box(mtm, &root, 16.0, 16.0, 14.0, 16.0);
+        let container = ui::inset_box(mtm, &root, 16.0, 16.0, 12.0, 16.0);
         vc.setView(&container);
         popover.setContentViewController(Some(&vc));
 
@@ -231,9 +272,12 @@ impl StatusMenuController {
             obj
         };
         if let Some(btn) = status_item.button(mtm) {
+            btn.setFont(Some(&ui::mono_font(11.5)));
             unsafe {
                 btn.setTarget(Some(&button_target));
                 btn.setAction(Some(sel!(togglePopover:)));
+                // NSImageLeading = 2
+                let _: () = msg_send![&*btn, setImagePosition: 2_usize];
             }
         }
 
@@ -256,13 +300,18 @@ impl StatusMenuController {
             }
         };
         if let Some(btn) = self.status_item.button(mtm) {
-            if let Some(img) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(symbol),
-                Some(&NSString::from_str(&format!("NearKey {}", model.presence.display_zh()))),
+            if let Some(img) = ui::menu_bar_symbol_image(
+                symbol,
+                &format!("NearKey {}", model.presence.display_zh()),
             ) {
-                img.setTemplate(true);
                 btn.setImage(Some(&img));
             }
+            // Show subtle compact dBm readout in menu bar only when actively monitoring
+            let bar_title = match (model.is_paused, model.smoothed_rssi) {
+                (false, Some(r)) => format!(" {r}"),
+                _ => String::new(),
+            };
+            btn.setTitle(&NSString::from_str(&bar_title));
             let tip = match model.smoothed_rssi {
                 Some(r) => format!("NearKey · {} · {r} dBm", model.presence.display_zh()),
                 None => format!("NearKey · {}", model.presence.display_zh()),
@@ -287,7 +336,19 @@ impl StatusMenuController {
                     Presence::Unknown => ("lock.circle.fill", NSColor::systemGrayColor()),
                 }
             };
-            iv.badge_slot.addSubview(&ui::icon_badge(mtm, badge_sym, 42.0, &tint));
+            iv.badge_slot.addSubview(&ui::icon_badge(mtm, badge_sym, 44.0, &tint));
+        }
+
+        if *iv.last_bars_rssi.borrow() != model.smoothed_rssi {
+            *iv.last_bars_rssi.borrow_mut() = model.smoothed_rssi;
+            let subs = iv.bars_slot.subviews();
+            for i in (0..subs.count()).rev() {
+                subs.objectAtIndex(i).removeFromSuperview();
+            }
+            if let Some(r) = model.smoothed_rssi {
+                let bars = ui::signal_bars(mtm, r);
+                iv.bars_slot.addSubview(&bars);
+            }
         }
 
         let title = if model.is_paused {
@@ -308,13 +369,12 @@ impl StatusMenuController {
                 .map(|r| format!("{r} dBm"))
                 .unwrap_or_else(|| "—".into()),
         ));
-        iv.dist_label.setStringValue(&NSString::from_str(&format!(
-            "估算距离 {}",
-            model
+        iv.dist_label.setStringValue(&NSString::from_str(
+            &model
                 .smoothed_rssi
                 .map(DistanceEstimate::describe)
-                .unwrap_or_else(|| "—".into())
-        )));
+                .unwrap_or_else(|| "—".into()),
+        ));
         iv.event_label
             .setStringValue(&NSString::from_str(&format!("最近事件：{}", model.last_event)));
         iv.pause_btn.setTitle(&NSString::from_str(if model.is_paused {

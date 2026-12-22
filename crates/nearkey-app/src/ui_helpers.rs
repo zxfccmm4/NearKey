@@ -253,6 +253,82 @@ pub fn separator(mtm: MainThreadMarker) -> Retained<NSView> {
     v
 }
 
+pub fn colored_dot_legend(mtm: MainThreadMarker, color: &NSColor, text: &str) -> Retained<NSStackView> {
+    let row = hstack(mtm, 5.0);
+    let dot = NSView::new(mtm);
+    dot.setTranslatesAutoresizingMaskIntoConstraints(false);
+    dot.setWantsLayer(true);
+    if let Some(layer) = dot.layer() {
+        let c = with_alpha(color, 0.85);
+        unsafe {
+            let _: () = msg_send![&*layer, setCornerRadius: 3.5_f64];
+            layer.setBackgroundColor(Some(&c.CGColor()));
+        }
+    }
+    let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
+        &[
+            eq_const(&dot.widthAnchor(), 7.0),
+            eq_const(&dot.heightAnchor(), 7.0),
+        ],
+    ));
+    row.addArrangedSubview(&dot);
+    row.addArrangedSubview(&caption_label(mtm, text));
+    row
+}
+
+pub fn icon_button(
+    mtm: MainThreadMarker,
+    title: &str,
+    symbol: &str,
+    target: Option<&AnyObject>,
+    action: Sel,
+) -> Retained<NSButton> {
+    let btn = button(mtm, title, target, action);
+    if let Some(img) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(symbol),
+        None,
+    ) {
+        let configured: Option<Retained<NSImage>> = unsafe {
+            let cfg: Retained<NSImageSymbolConfiguration> = msg_send![
+                class!(NSImageSymbolConfiguration),
+                configurationWithPointSize: 12.0_f64,
+                weight: NSFontWeightMedium
+            ];
+            msg_send![&*img, imageWithSymbolConfiguration: &*cfg]
+        };
+        if let Some(c) = configured {
+            c.setTemplate(true);
+            btn.setImage(Some(&c));
+        } else {
+            img.setTemplate(true);
+            btn.setImage(Some(&img));
+        }
+        unsafe {
+            // NSImageLeading = 2
+            let _: () = msg_send![&*btn, setImagePosition: 2_usize];
+        }
+    }
+    btn
+}
+
+pub fn menu_bar_symbol_image(symbol: &str, desc: &str) -> Option<Retained<NSImage>> {
+    let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(symbol),
+        Some(&NSString::from_str(desc)),
+    )?;
+    let configured: Option<Retained<NSImage>> = unsafe {
+        let cfg: Retained<NSImageSymbolConfiguration> = msg_send![
+            class!(NSImageSymbolConfiguration),
+            configurationWithPointSize: 13.5_f64,
+            weight: NSFontWeightMedium
+        ];
+        msg_send![&*img, imageWithSymbolConfiguration: &*cfg]
+    };
+    let final_img = configured.unwrap_or(img);
+    final_img.setTemplate(true);
+    Some(final_img)
+}
+
 pub fn button(
     mtm: MainThreadMarker,
     title: &str,
