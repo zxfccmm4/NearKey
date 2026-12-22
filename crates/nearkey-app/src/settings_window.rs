@@ -47,7 +47,9 @@ define_class!(
         fn toggle_show_unnamed(&self, _sender: Option<&AnyObject>) {
             let cur = self.ivars().show_unnamed.get();
             self.ivars().show_unnamed.set(!cur);
-            with_coordinator(|c| c.refresh_settings_only());
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(|c| c.refresh_settings_only());
+            });
         }
 
         #[unsafe(method(toggleLaunchAtLogin:))]
@@ -76,7 +78,9 @@ define_class!(
 
         #[unsafe(method(clearDevice:))]
         fn clear_device(&self, _sender: Option<&AnyObject>) {
-            with_coordinator(Coordinator::clear_selected_device);
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(Coordinator::clear_selected_device);
+            });
         }
 
         #[unsafe(method(selectDeviceByTag:))]
@@ -92,10 +96,13 @@ define_class!(
                 .get(idx as usize)
                 .cloned();
             if let Some(id) = target_id {
-                with_coordinator(|c| {
-                    if let Some(dev) = c.model.discovered.iter().find(|d| d.id == id).cloned() {
-                        c.select_device(dev);
-                    }
+                // Defer so we never removeFromSuperview() the button while its own action is running.
+                crate::unlock_controller::run_on_main_async(move || {
+                    with_coordinator(|c| {
+                        if let Some(dev) = c.model.discovered.iter().find(|d| d.id == id).cloned() {
+                            c.select_device(dev);
+                        }
+                    });
                 });
             }
         }

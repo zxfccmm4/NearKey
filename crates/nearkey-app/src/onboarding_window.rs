@@ -77,10 +77,13 @@ define_class!(
                 .get(idx as usize)
                 .cloned();
             if let Some(id) = target_id {
-                with_coordinator(|c| {
-                    if let Some(dev) = c.model.discovered.iter().find(|d| d.id == id).cloned() {
-                        c.select_device(dev);
-                    }
+                // Defer so we never removeFromSuperview() the button while its own action is running.
+                crate::unlock_controller::run_on_main_async(move || {
+                    with_coordinator(|c| {
+                        if let Some(dev) = c.model.discovered.iter().find(|d| d.id == id).cloned() {
+                            c.select_device(dev);
+                        }
+                    });
                 });
             }
         }

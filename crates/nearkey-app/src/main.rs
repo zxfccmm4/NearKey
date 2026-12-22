@@ -63,6 +63,12 @@ impl NKAppDelegate {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("PANIC: {info}");
+        log::write("panic", &msg);
+        eprintln!("{msg}");
+    }));
+
     if std::env::args().any(|a| a == "--version") {
         println!("NearKey 0.1.0");
         return;

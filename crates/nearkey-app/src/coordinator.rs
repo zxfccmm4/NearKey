@@ -32,9 +32,12 @@ thread_local! {
 }
 
 pub fn with_coordinator<R>(f: impl FnOnce(&mut Coordinator) -> R) -> Option<R> {
-    COORDINATOR.with(|slot| {
-        let mut borrow = slot.borrow_mut();
-        borrow.as_mut().map(f)
+    COORDINATOR.with(|slot| match slot.try_borrow_mut() {
+        Ok(mut borrow) => borrow.as_mut().map(f),
+        Err(_) => {
+            log::write("warn", "skipped re-entrant coordinator borrow");
+            None
+        }
     })
 }
 
