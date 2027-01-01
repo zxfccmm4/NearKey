@@ -74,67 +74,56 @@ jobs:
           fi
 
   build:
-    name: Build (${{ matrix.label }})
+    name: Build (macOS arm64 & x86_64)
     needs: prepare
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: macOS Apple Silicon (arm64)
-            os: macos-26
-            target: aarch64-apple-darwin
-            platform: macos-arm64
-            run_tests: true
-          - label: macOS Intel (x86_64)
-            os: macos-26
-            target: x86_64-apple-darwin
-            platform: macos-x86_64
-            run_tests: false
-
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.platform }}
+          key: macos-arm64-x86_64
 
       - name: Run nearkey-core unit tests
-        if: matrix.run_tests
-        run: cargo test -p nearkey-core --target ${{ matrix.target }}
+        run: cargo test -p nearkey-core --target aarch64-apple-darwin
 
-      - name: Build and assemble NearKey.app
+      - name: Build and package macOS Apple Silicon (arm64)
         env:
           NEARKEY_ONLINE: "1"
-          NEARKEY_TARGET: ${{ matrix.target }}
+          NEARKEY_TARGET: aarch64-apple-darwin
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           chmod +x Scripts/build-app.sh
           ./Scripts/build-app.sh
           codesign --verify --deep --strict build/NearKey.app
-          if [ "${{ matrix.run_tests }}" = "true" ]; then
-            ./build/NearKey.app/Contents/MacOS/NearKey --version
-          fi
-
-      - name: Package macOS zip archive
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-          PLATFORM: ${{ matrix.platform }}
-        run: |
+          ./build/NearKey.app/Contents/MacOS/NearKey --version
           mkdir -p dist
-          ASSET="NearKey-${TAG}-${PLATFORM}.zip"
+          ASSET="NearKey-${TAG}-macos-arm64.zip"
           ditto -c -k --sequesterRsrc --keepParent build/NearKey.app "dist/${ASSET}"
           ls -lh "dist/${ASSET}"
 
-      - name: Upload built archive
+      - name: Build and package macOS Intel (x86_64)
+        env:
+          NEARKEY_ONLINE: "1"
+          NEARKEY_TARGET: x86_64-apple-darwin
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          ./Scripts/build-app.sh
+          codesign --verify --deep --strict build/NearKey.app
+          ASSET="NearKey-${TAG}-macos-x86_64.zip"
+          ditto -c -k --sequesterRsrc --keepParent build/NearKey.app "dist/${ASSET}"
+          ls -lh "dist/${ASSET}"
+
+      - name: Upload built archives
         uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.platform }}
+          name: release-macos
           path: dist/*
 
   publish:
