@@ -51,11 +51,16 @@ pub fn init_coordinator(mtm: MainThreadMarker) {
 }
 
 pub fn shutdown_coordinator() {
-    COORDINATOR.with(|slot| {
-        if let Some(mut c) = slot.borrow_mut().take() {
-            c.shutdown();
+    let coord = COORDINATOR.with(|slot| match slot.try_borrow_mut() {
+        Ok(mut borrow) => borrow.take(),
+        Err(_) => {
+            log::write("warn", "skipped re-entrant coordinator shutdown");
+            None
         }
     });
+    if let Some(mut c) = coord {
+        c.shutdown();
+    }
 }
 
 fn now_secs() -> f64 {
@@ -238,7 +243,13 @@ impl Coordinator {
         self.refresh_ui();
         log::write(
             "app",
-            &format!("NearKey (Rust/objc2) started; device={}", self.model.selected_device_name()),
+            &format!(
+                "NearKey (Rust/objc2) started; device={} locks={} (auto={}) proximityUnlocks={}",
+                self.model.selected_device_name(),
+                self.model.settings.lock_count,
+                self.model.settings.auto_lock_count,
+                self.model.settings.proximity_unlock_count
+            ),
         );
 
         if std::env::args().any(|a| a == "--settings") {
@@ -310,9 +321,45 @@ impl Coordinator {
     }
 
     pub fn refresh_permissions(&mut self) {
+        let prev = (
+            self.model.bluetooth_auth_raw,
+            self.model.accessibility_trusted,
+            self.model.post_event_access,
+            self.model.listen_event_access,
+        );
         self.model.bluetooth_auth_raw = permissions::bluetooth_authorization_raw();
         self.model.accessibility_trusted = permissions::accessibility_trusted();
         self.model.post_event_access = permissions::post_event_access();
+        self.model.listen_event_access = permissions::listen_event_access();
+        let cur = (
+            self.model.bluetooth_auth_raw,
+            self.model.accessibility_trusted,
+            self.model.post_event_access,
+            self.model.listen_event_access,
+        );
+        if prev != cur && self.tick_count > 0 {
+            log::write(
+                "perm",
+                &format!(
+                    "changed bt={} ax={} postEvent={} inputMonitoring={}",
+                    self.model.bluetooth_auth_text(),
+                    self.model.accessibility_trusted,
+                    self.model.post_event_access,
+                    self.model.listen_event_access
+                ),
+            );
+        } else if self.tick_count == 0 && prev != cur {
+            log::write(
+                "perm",
+                &format!(
+                    "bt={} ax={} postEvent={} inputMonitoring={}",
+                    self.model.bluetooth_auth_text(),
+                    self.model.accessibility_trusted,
+                    self.model.post_event_access,
+                    self.model.listen_event_access
+                ),
+            );
+        }
         self.model.has_password = KeychainStore::has_password();
         let login_status = login_item::status();
         self.model.launch_at_login = login_status.is_enabled();
@@ -423,7 +470,21 @@ impl Coordinator {
                     let mut did_lock = false;
                     if !was_locked {
                         let ok = system_actions::lock_screen();
-                        log::write("lock", &format!("lockScreen() = {ok}"));
+                        if ok {
+                            self.model.settings.lock_count += 1;
+                            self.model.settings.auto_lock_count += 1;
+                            SettingsStore::save(&self.model.settings);
+                        }
+                        log::write(
+                            "stats",
+                            &format!(
+                                "auto_lock ok={ok} reason={} locks={} (auto={}) proximityUnlocks={}",
+                                reason.as_str(),
+                                self.model.settings.lock_count,
+                                self.model.settings.auto_lock_count,
+                                self.model.settings.proximity_unlock_count
+                            ),
+                        );
                         did_lock = ok;
                     }
                     self.unlock_eligible =
@@ -446,8 +507,18 @@ impl Coordinator {
                 match result {
                     UnlockResult::Success => {
                         c.unlock_eligible = false;
+                        c.model.settings.proximity_unlock_count += 1;
+                        SettingsStore::save(&c.model.settings);
                         c.model.last_unlock_result = "已解锁 ✓".into();
-                        log::write("unlock", "success");
+                        log::write(
+                            "stats",
+                            &format!(
+                                "proximity_unlock ok=true locks={} (auto={}) proximityUnlocks={}",
+                                c.model.settings.lock_count,
+                                c.model.settings.auto_lock_count,
+                                c.model.settings.proximity_unlock_count
+                            ),
+                        );
                     }
                     UnlockResult::Skipped(reason) => {
                         c.model.last_unlock_result = format!("跳过：{reason}");
@@ -474,11 +545,30 @@ impl Coordinator {
 
     pub fn manual_lock(&mut self) {
         let ok = system_actions::lock_screen();
-        log::write("lock", &format!("manual lockScreen() = {ok}"));
         if ok {
             self.unlock_eligible = true;
+            self.model.settings.lock_count += 1;
+            SettingsStore::save(&self.model.settings);
         }
+        log::write(
+            "stats",
+            &format!(
+                "manual_lock ok={ok} locks={} (auto={}) proximityUnlocks={}",
+                self.model.settings.lock_count,
+                self.model.settings.auto_lock_count,
+                self.model.settings.proximity_unlock_count
+            ),
+        );
         self.model.last_event = "手动锁定".into();
+        self.refresh_ui();
+    }
+
+    pub fn reset_stats(&mut self) {
+        self.model.settings.lock_count = 0;
+        self.model.settings.auto_lock_count = 0;
+        self.model.settings.proximity_unlock_count = 0;
+        SettingsStore::save(&self.model.settings);
+        log::write("stats", "counters reset by user");
         self.refresh_ui();
     }
 
@@ -665,7 +755,13 @@ impl Coordinator {
     }
 
     pub fn quit(&mut self) {
-        let app = NSApplication::sharedApplication(self.mtm);
-        let _: () = unsafe { msg_send![&*app, terminate: std::ptr::null::<AnyObject>()] };
+        // Defer terminate outside the COORDINATOR borrow so applicationWillTerminate:
+        // can run shutdown_coordinator() without a RefCell re-entrancy panic.
+        run_on_main_async(|| {
+            if let Some(mtm) = MainThreadMarker::new() {
+                let app = NSApplication::sharedApplication(mtm);
+                let _: () = unsafe { msg_send![&*app, terminate: std::ptr::null::<AnyObject>()] };
+            }
+        });
     }
 }

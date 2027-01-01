@@ -30,8 +30,20 @@ if [ -d "$ROOT/Resources/icons" ]; then
   cp -R "$ROOT/Resources/icons" "$APP/Contents/Resources/icons"
 fi
 
-# Local ad-hoc signature: enough for a developer build, not notarized.
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+# Sign with a stable local identity when available so macOS TCC permissions
+# (Accessibility / Post Event / Input Monitoring) survive rebuilds.
+# Falls back to ad-hoc signing with a fixed identifier requirement when none exists.
+SIGN_ID="${NEARKEY_CODESIGN_ID:-}"
+if [ -z "$SIGN_ID" ] && [ "${GITHUB_ACTIONS:-}" != "true" ]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk '/[0-9A-F]{40}/ { for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{40}$/) { print $i; exit } }' || true)"
+fi
+if [ -n "$SIGN_ID" ]; then
+  codesign --force --deep --sign "$SIGN_ID" "$APP"
+  echo "Signed with identity $SIGN_ID"
+else
+  codesign --force --deep --sign - -r='designated => identifier "com.steve.nearkey"' "$APP"
+  echo "Signed ad-hoc (identifier requirement)"
+fi
 
 echo "Built $APP"
 echo "Run: open \"$APP\""

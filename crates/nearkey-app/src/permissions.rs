@@ -16,6 +16,8 @@ extern "C" {
     static kAXTrustedCheckOptionPrompt: core_foundation_sys::string::CFStringRef;
     fn CGPreflightPostEventAccess() -> bool;
     fn CGRequestPostEventAccess() -> bool;
+    fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
 }
 
 pub fn bluetooth_authorization_raw() -> i64 {
@@ -31,6 +33,10 @@ pub fn accessibility_trusted() -> bool {
 
 pub fn post_event_access() -> bool {
     unsafe { CGPreflightPostEventAccess() }
+}
+
+pub fn listen_event_access() -> bool {
+    unsafe { CGPreflightListenEventAccess() }
 }
 
 pub fn prompt_accessibility() {
@@ -49,11 +55,24 @@ pub fn prompt_post_event() {
     }
 }
 
+pub fn prompt_listen_event() {
+    unsafe {
+        let _ = CGRequestListenEventAccess();
+    }
+}
+
 pub fn open_accessibility_settings() {
     open_privacy_pane("Privacy_Accessibility");
 }
 
+/// On macOS, `CGPreflightPostEventAccess` (kTCCServicePostEvent) is controlled
+/// by the Accessibility pane; Input Monitoring (`Privacy_ListenEvent`) only controls
+/// `CGPreflightListenEventAccess`.
 pub fn open_post_event_settings() {
+    open_privacy_pane("Privacy_Accessibility");
+}
+
+pub fn open_input_monitoring_settings() {
     open_privacy_pane("Privacy_ListenEvent");
 }
 

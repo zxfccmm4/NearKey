@@ -26,7 +26,7 @@ struct NavItem {
     bot_rgb: (f64, f64, f64),
 }
 
-const NAV_ITEMS: [NavItem; 5] = [
+const NAV_ITEMS: [NavItem; 7] = [
     NavItem {
         title: "概览",
         symbol: "gauge.with.dots.needle.33percent",
@@ -62,12 +62,238 @@ const NAV_ITEMS: [NavItem; 5] = [
         top_rgb: (1.00, 0.70, 0.25),
         bot_rgb: (0.95, 0.49, 0.09),
     },
+    NavItem {
+        title: "运行日志",
+        symbol: "doc.text.magnifyingglass",
+        tile_icon: "icons/ui/nav-logs.png",
+        top_rgb: (0.35, 0.60, 0.96),
+        bot_rgb: (0.18, 0.42, 0.82),
+    },
+    NavItem {
+        title: "关于",
+        symbol: "info.circle",
+        tile_icon: "icons/about/nav-about.png",
+        top_rgb: (0.46, 0.52, 0.62),
+        bot_rgb: (0.28, 0.33, 0.42),
+    },
 ];
+
+struct AboutLinkSpec {
+    title: &'static str,
+    subtitle: &'static str,
+    icon_path: &'static str,
+    fallback_symbol: &'static str,
+    url: &'static str,
+}
+
+const ABOUT_SOCIAL_LINKS: [AboutLinkSpec; 5] = [
+    AboutLinkSpec {
+        title: "官方网站",
+        subtitle: "github.com/zxfccmm4/NearKey",
+        icon_path: "icons/about/web-brand.png",
+        fallback_symbol: "safari.fill",
+        url: "https://github.com/zxfccmm4/NearKey",
+    },
+    AboutLinkSpec {
+        title: "在 X (Twitter) 关注",
+        subtitle: "@st7evechou",
+        icon_path: "icons/about/x-brand.png",
+        fallback_symbol: "at",
+        url: "https://twitter.com/st7evechou",
+    },
+    AboutLinkSpec {
+        title: "加入 Telegram",
+        subtitle: "@st7eve",
+        icon_path: "icons/about/telegram-brand.png",
+        fallback_symbol: "paperplane.fill",
+        url: "https://t.me/st7eve",
+    },
+    AboutLinkSpec {
+        title: "发送反馈邮件",
+        subtitle: "zxfccmm@gmail.com",
+        icon_path: "icons/about/mail-brand.png",
+        fallback_symbol: "envelope.fill",
+        url: "mailto:zxfccmm@gmail.com?subject=Feedback%20for%20NearKey",
+    },
+    AboutLinkSpec {
+        title: "GitHub 开源仓库",
+        subtitle: "github.com/zxfccmm4/NearKey",
+        icon_path: "icons/about/github-brand.png",
+        fallback_symbol: "chevron.left.forwardslash.chevron.right",
+        url: "https://github.com/zxfccmm4/NearKey",
+    },
+];
+
+const ABOUT_ACK_LINKS: [AboutLinkSpec; 4] = [
+    AboutLinkSpec {
+        title: "Rust & Cargo 生态",
+        subtitle: "serde · serde_json · chrono · core-foundation · io-kit-sys · security-framework-sys",
+        icon_path: "icons/about/rust-brand.png",
+        fallback_symbol: "wrench.and.screwdriver.fill",
+        url: "https://www.rust-lang.org",
+    },
+    AboutLinkSpec {
+        title: "objc2 原生桥接",
+        subtitle: "objc2 · objc2-app-kit · objc2-foundation · objc2-quartz-core (MIT)",
+        icon_path: "icons/about/github-brand.png",
+        fallback_symbol: "cpu.fill",
+        url: "https://github.com/madsmtm/objc2",
+    },
+    AboutLinkSpec {
+        title: "Apple 原生框架",
+        subtitle: "AppKit · CoreBluetooth · CoreGraphics · ApplicationServices · IOKit · Security",
+        icon_path: "icons/about/apple-brand.png",
+        fallback_symbol: "apple.logo",
+        url: "https://developer.apple.com",
+    },
+    AboutLinkSpec {
+        title: "Swift v0.1.0 历史基线",
+        subtitle: "早期 SwiftUI / AppKit 原型（保留于 git 历史 2d838cb）",
+        icon_path: "icons/about/swift-brand.png",
+        fallback_symbol: "swift",
+        url: "https://github.com/zxfccmm4/NearKey/tree/2d838cb",
+    },
+];
+
+const ABOUT_LEGAL_URLS: [&str; 2] = [
+    "https://github.com/zxfccmm4/NearKey/blob/main/LICENSE",
+    "https://github.com/zxfccmm4/NearKey/releases",
+];
+
+fn copy_text_to_clipboard(text: &str) {
+    unsafe {
+        let pb_cls = objc2::class!(NSPasteboard);
+        let pb: *mut AnyObject = msg_send![pb_cls, generalPasteboard];
+        if !pb.is_null() {
+            let _: isize = msg_send![pb, clearContents];
+            let ns_type = NSString::from_str("public.utf8-plain-text");
+            let ns_val = NSString::from_str(text);
+            let _: bool = msg_send![pb, setString: &*ns_val, forType: &*ns_type];
+        }
+    }
+}
+
+fn open_external_url(url_str: &str) {
+    if let Some(url) = objc2_foundation::NSURL::URLWithString(&NSString::from_str(url_str)) {
+        let _ = objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+
+fn system_diagnostics_line() -> String {
+    let ver: Retained<NSString> = unsafe {
+        let pi: *mut AnyObject = msg_send![objc2::class!(NSProcessInfo), processInfo];
+        msg_send![pi, operatingSystemVersionString]
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "Apple Silicon"
+    } else if cfg!(target_arch = "x86_64") {
+        "Intel"
+    } else {
+        "Mac"
+    };
+    format!("NearKey 0.1.0 (1) · macOS {} ({arch})", ver)
+}
+
+fn match_log_filter(ev: &crate::log::ParsedLogEvent, mode: usize) -> bool {
+    match mode {
+        1 => ev.kind == crate::log::LogEventKind::Lock,
+        2 => ev.kind == crate::log::LogEventKind::Unlock,
+        3 => !ev.is_noise && ev.kind == crate::log::LogEventKind::Presence,
+        4 => ev.kind == crate::log::LogEventKind::Permission,
+        5 => true,
+        _ => !ev.is_noise,
+    }
+}
+
+fn log_event_tint(ev: &crate::log::ParsedLogEvent) -> Retained<NSColor> {
+    if ev.is_failure {
+        return match ev.kind {
+            crate::log::LogEventKind::Permission => NSColor::systemOrangeColor(),
+            _ => NSColor::systemRedColor(),
+        };
+    }
+    match ev.kind {
+        crate::log::LogEventKind::Lock => NSColor::systemOrangeColor(),
+        crate::log::LogEventKind::Unlock => NSColor::systemGreenColor(),
+        crate::log::LogEventKind::Presence => NSColor::systemBlueColor(),
+        crate::log::LogEventKind::Permission => NSColor::systemGreenColor(),
+        crate::log::LogEventKind::Settings => NSColor::systemIndigoColor(),
+        crate::log::LogEventKind::Warning => NSColor::systemRedColor(),
+        crate::log::LogEventKind::System => NSColor::secondaryLabelColor(),
+    }
+}
+
+fn build_log_event_row(mtm: MainThreadMarker, ev: &crate::log::ParsedLogEvent) -> Retained<NSView> {
+    let tint = log_event_tint(ev);
+    let row = ui::hstack(mtm, 11.0);
+
+    // Leading rounded icon badge
+    let badge = NSView::new(mtm);
+    badge.setTranslatesAutoresizingMaskIntoConstraints(false);
+    badge.setWantsLayer(true);
+    if let Some(layer) = badge.layer() {
+        let bg = ui::with_alpha(&tint, 0.14);
+        unsafe {
+            let _: () = msg_send![&*layer, setCornerRadius: 9.0_f64];
+            layer.setBackgroundColor(Some(&bg.CGColor()));
+        }
+        ui::set_continuous_curve(&layer);
+    }
+    let sym_view = ui::sf_icon(mtm, ev.kind.symbol(), 13.0, &tint);
+    badge.addSubview(&sym_view);
+    let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+        &objc2_foundation::NSArray::from_retained_slice(&[
+            ui::eq_const(&badge.widthAnchor(), 32.0),
+            ui::eq_const(&badge.heightAnchor(), 32.0),
+            sym_view.centerXAnchor().constraintEqualToAnchor(&badge.centerXAnchor()),
+            sym_view.centerYAnchor().constraintEqualToAnchor(&badge.centerYAnchor()),
+        ]),
+    );
+    row.addArrangedSubview(&badge);
+
+    // Center title + human-readable description
+    let text_col = ui::vstack(mtm, 2.0);
+    let title_row = ui::hstack(mtm, 7.0);
+    let title_lbl = ui::body_semibold(mtm, &ev.title);
+    title_row.addArrangedSubview(&title_lbl);
+    let (chip, _) = ui::status_chip(mtm, &ev.badge, &tint);
+    title_row.addArrangedSubview(&chip);
+    text_col.addArrangedSubview(&title_row);
+
+    let detail_lbl = ui::caption_label(mtm, &ev.detail);
+    detail_lbl.setSelectable(true);
+    text_col.addArrangedSubview(&detail_lbl);
+    row.addArrangedSubview(&text_col);
+
+    row.addArrangedSubview(&ui::spacer(mtm));
+
+    // Trailing local timestamp
+    let time_lbl = ui::label(
+        mtm,
+        &ev.time_short,
+        &ui::mono_font(11.5),
+        &NSColor::tertiaryLabelColor(),
+    );
+    time_lbl.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+    time_lbl.setToolTip(Some(&NSString::from_str(&ev.time_full)));
+    time_lbl.setContentCompressionResistancePriority_forOrientation(
+        1000.0,
+        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+    );
+    row.addArrangedSubview(&time_lbl);
+
+    let wrap = ui::inset_box(mtm, &row, 1.0, 0.0, 1.0, 0.0);
+    wrap
+}
 
 struct SettingsTargetIvars {
     password_field: RefCell<Option<Retained<NSSecureTextField>>>,
     selected_tab: Cell<usize>,
     show_unnamed: Cell<bool>,
+    /// 0=关键事件, 1=锁屏, 2=解锁, 3=接近/离开, 4=权限, 5=全部(含心跳)
+    log_filter_mode: Cell<usize>,
+    /// Toggle between visual timeline (false) and raw text log view (true).
+    log_raw_mode: Cell<bool>,
     visible_device_ids: RefCell<Vec<String>>,
 }
 
@@ -274,17 +500,139 @@ define_class!(
         fn open_accessibility(&self, _sender: Option<&AnyObject>) {
             permissions::prompt_accessibility();
             permissions::open_accessibility_settings();
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(|c| {
+                    c.refresh_permissions();
+                    c.refresh_ui();
+                });
+            });
         }
 
         #[unsafe(method(openPostEvent:))]
         fn open_post_event(&self, _sender: Option<&AnyObject>) {
             permissions::prompt_post_event();
             permissions::open_post_event_settings();
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(|c| {
+                    c.refresh_permissions();
+                    c.refresh_ui();
+                });
+            });
+        }
+
+        #[unsafe(method(openInputMonitoring:))]
+        fn open_input_monitoring(&self, _sender: Option<&AnyObject>) {
+            permissions::prompt_listen_event();
+            permissions::open_input_monitoring_settings();
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(|c| {
+                    c.refresh_permissions();
+                    c.refresh_ui();
+                });
+            });
         }
 
         #[unsafe(method(openLogs:))]
         fn open_logs(&self, _sender: Option<&AnyObject>) {
             with_coordinator(|c| c.open_log_directory());
+        }
+
+        #[unsafe(method(openLogsTab:))]
+        fn open_logs_tab(&self, _sender: Option<&AnyObject>) {
+            self.ivars().selected_tab.set(5);
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(|c| c.refresh_settings_only());
+            });
+        }
+
+        #[unsafe(method(selectLogFilter:))]
+        fn select_log_filter(&self, sender: &NSButton) {
+            let mode = sender.tag().clamp(0, 5) as usize;
+            self.ivars().log_filter_mode.set(mode);
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(|c| c.refresh_settings_only());
+            });
+        }
+
+        #[unsafe(method(toggleLogRawMode:))]
+        fn toggle_log_raw_mode(&self, _sender: Option<&AnyObject>) {
+            self.ivars()
+                .log_raw_mode
+                .set(!self.ivars().log_raw_mode.get());
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(|c| c.refresh_settings_only());
+            });
+        }
+
+        #[unsafe(method(refreshLogsView:))]
+        fn refresh_logs_view(&self, _sender: Option<&AnyObject>) {
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(|c| c.refresh_settings_only());
+            });
+        }
+
+        #[unsafe(method(copyLogs:))]
+        fn copy_logs(&self, _sender: Option<&AnyObject>) {
+            let mode = self.ivars().log_filter_mode.get();
+            let (events, _) = crate::log::read_recent_events(240);
+            let lines: Vec<String> = events
+                .into_iter()
+                .filter(|ev| match_log_filter(ev, mode))
+                .map(|ev| ev.raw)
+                .collect();
+            let text = if lines.is_empty() {
+                "（暂无匹配日志）".to_string()
+            } else {
+                lines.join("\n")
+            };
+            copy_text_to_clipboard(&text);
+        }
+
+        #[unsafe(method(clearLogs:))]
+        fn clear_logs(&self, _sender: Option<&AnyObject>) {
+            let _ = crate::log::clear_log_file();
+            crate::unlock_controller::run_on_main_async(|| {
+                with_coordinator(|c| c.refresh_settings_only());
+            });
+        }
+
+        #[unsafe(method(resetStats:))]
+        fn reset_stats(&self, _sender: Option<&AnyObject>) {
+            with_coordinator(Coordinator::reset_stats);
+        }
+
+        #[unsafe(method(copyAboutVersion:))]
+        fn copy_about_version(&self, _sender: Option<&AnyObject>) {
+            copy_text_to_clipboard("NearKey 0.1.0 (1)");
+        }
+
+        #[unsafe(method(copyAboutSysInfo:))]
+        fn copy_about_sys_info(&self, _sender: Option<&AnyObject>) {
+            copy_text_to_clipboard(&system_diagnostics_line());
+        }
+
+        #[unsafe(method(openSocialLink:))]
+        fn open_social_link(&self, sender: &NSButton) {
+            let idx = sender.tag().max(0) as usize;
+            if let Some(item) = ABOUT_SOCIAL_LINKS.get(idx) {
+                open_external_url(item.url);
+            }
+        }
+
+        #[unsafe(method(openAckLink:))]
+        fn open_ack_link(&self, sender: &NSButton) {
+            let idx = sender.tag().max(0) as usize;
+            if let Some(item) = ABOUT_ACK_LINKS.get(idx) {
+                open_external_url(item.url);
+            }
+        }
+
+        #[unsafe(method(openLegalLink:))]
+        fn open_legal_link(&self, sender: &NSButton) {
+            let idx = sender.tag().max(0) as usize;
+            if let Some(url) = ABOUT_LEGAL_URLS.get(idx) {
+                open_external_url(url);
+            }
         }
     }
 );
@@ -295,6 +643,8 @@ impl NKSettingsTarget {
             password_field: RefCell::new(None),
             selected_tab: Cell::new(0),
             show_unnamed: Cell::new(false),
+            log_filter_mode: Cell::new(0),
+            log_raw_mode: Cell::new(false),
             visible_device_ids: RefCell::new(Vec::new()),
         });
         unsafe { msg_send![super(this), init] }
@@ -361,15 +711,35 @@ pub struct SettingsWindow {
     perm_ax_status: Retained<NSTextField>,
     perm_pe_icon_slot: Retained<NSView>,
     perm_pe_status: Retained<NSTextField>,
+    perm_li_icon_slot: Retained<NSView>,
+    perm_li_status: Retained<NSTextField>,
+    stats_locks_label: Retained<NSTextField>,
+    stats_auto_locks_label: Retained<NSTextField>,
+    stats_unlocks_label: Retained<NSTextField>,
     diag_event_label: Retained<NSTextField>,
     diag_snapshot_label: Retained<NSTextField>,
+    // Page 5: 运行日志（视觉时间线 + 可切换原始文本）
+    log_stat_locks: Retained<NSTextField>,
+    log_stat_auto: Retained<NSTextField>,
+    log_stat_unlocks: Retained<NSTextField>,
+    log_filter_buttons: Vec<Retained<NSButton>>,
+    log_mode_btn: Retained<NSButton>,
+    log_timeline_card: Retained<NSView>,
+    log_timeline_stack: Retained<NSStackView>,
+    log_raw_card: Retained<NSView>,
+    log_text_label: Retained<NSTextField>,
+    log_meta_label: Retained<NSTextField>,
     // Diff keys
     last_hero_key: RefCell<(Presence, bool, String, bool)>,
     last_hero_bars: RefCell<Option<i32>>,
     last_side_bt_ok: RefCell<Option<(i64, bool)>>,
-    last_perm_icons: RefCell<(Option<bool>, Option<bool>, Option<bool>)>,
+    last_perm_icons: RefCell<(Option<bool>, Option<bool>, Option<bool>, Option<bool>)>,
     last_zone_key: RefCell<(i32, i32, Option<i32>)>,
     last_device_signature: RefCell<String>,
+    last_log_tick: Cell<u64>,
+    last_log_filter: Cell<usize>,
+    last_log_raw_mode: Cell<bool>,
+    last_log_signature: RefCell<String>,
 }
 
 impl SettingsWindow {
@@ -412,6 +782,14 @@ impl SettingsWindow {
         window.center();
 
         let target = NKSettingsTarget::new(mtm);
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(pos) = args.iter().position(|a| a == "--tab") {
+            if let Some(idx_str) = args.get(pos + 1) {
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    target.ivars().selected_tab.set(idx.min(NAV_ITEMS.len() - 1));
+                }
+            }
+        }
 
         // --- Left Floating Concentric Liquid Glass Sidebar (macOS 26 Tahoe) ---
         let sidebar_backdrop = ui::content_canvas_backdrop(mtm);
@@ -1048,15 +1426,73 @@ impl SettingsWindow {
         let (perm_pe_icon_slot, perm_pe_status) = mk_perm(
             "icons/ui/lock-color.png",
             "Post Event Access",
-            "向 loginwindow 投递按键",
+            "向 loginwindow 投递按键（在「辅助功能」开关中授权）",
             sel!(openPostEvent:),
+            true,
+        );
+        let (perm_li_icon_slot, perm_li_status) = mk_perm(
+            "icons/ui/keyboard-color.png",
+            "输入监控（可选诊断）",
+            "对应系统设置 →「输入监控」，自动解锁本身不依赖此项",
+            sel!(openInputMonitoring:),
             true,
         );
         page4.addArrangedSubview(&perm_card);
         ui::pin_full_width(&perm_card, &page4);
 
-        let diag_btn = ui::capsule_asset_button(mtm, "打开日志目录", None, Some(&target), sel!(openLogs:));
-        let diag_hdr = ui::section_header_row(mtm, "运行诊断", Some(&diag_btn));
+        let perm_tip = ui::caption_label(
+            mtm,
+            "提示：若已在系统设置开启仍显示未授权，多因重新编译导致签名哈希变化。请先在系统设置中移除旧 NearKey 条目后重新勾选，或确保使用同一签名证书构建。",
+        );
+        page4.addArrangedSubview(&ui::inset_box(mtm, &perm_tip, 0.0, 14.0, 2.0, 14.0));
+
+        // Lock / Proximity-Unlock statistics card
+        let reset_stats_btn = ui::capsule_asset_button(
+            mtm,
+            "重置计数",
+            None,
+            Some(&target),
+            sel!(resetStats:),
+        );
+        let stats_hdr = ui::section_header_row(mtm, "锁屏与解锁统计", Some(&reset_stats_btn));
+        page4.addArrangedSubview(&stats_hdr);
+        ui::pin_full_width(&stats_hdr, &page4);
+
+        let (stats_card, stats_stack) = ui::grouped_card(mtm);
+        let stats_row = ui::hstack(mtm, 0.0);
+        unsafe {
+            // NSStackViewDistributionFillEqually = 1
+            let _: () = msg_send![&*stats_row, setDistribution: 1_isize];
+        }
+        let mk_stat_col = |title: &str, color: &NSColor| -> (Retained<NSStackView>, Retained<NSTextField>) {
+            let col = ui::vstack(mtm, 2.0);
+            col.setAlignment(objc2_app_kit::NSLayoutAttribute::CenterX);
+            let val = ui::label(mtm, "0", &ui::mono_font(22.0), color);
+            val.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+            let cap = ui::caption_label(mtm, title);
+            cap.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+            col.addArrangedSubview(&val);
+            col.addArrangedSubview(&cap);
+            (col, val)
+        };
+        let (col_locks, stats_locks_label) = mk_stat_col("总锁定次数", &NSColor::labelColor());
+        let (col_auto, stats_auto_locks_label) = mk_stat_col("离开自动锁定", &NSColor::systemOrangeColor());
+        let (col_unlocks, stats_unlocks_label) = mk_stat_col("接近成功解锁", &NSColor::systemGreenColor());
+        stats_row.addArrangedSubview(&col_locks);
+        stats_row.addArrangedSubview(&col_auto);
+        stats_row.addArrangedSubview(&col_unlocks);
+        ui::add_card_row(mtm, &stats_stack, false, &stats_row);
+        page4.addArrangedSubview(&stats_card);
+        ui::pin_full_width(&stats_card, &page4);
+
+        let diag_actions = ui::hstack(mtm, 6.0);
+        let view_logs_btn =
+            ui::capsule_asset_button(mtm, "查看日志 ›", None, Some(&target), sel!(openLogsTab:));
+        let diag_btn =
+            ui::capsule_asset_button(mtm, "打开日志目录", None, Some(&target), sel!(openLogs:));
+        diag_actions.addArrangedSubview(&view_logs_btn);
+        diag_actions.addArrangedSubview(&diag_btn);
+        let diag_hdr = ui::section_header_row(mtm, "运行诊断", Some(&diag_actions));
         page4.addArrangedSubview(&diag_hdr);
         ui::pin_full_width(&diag_hdr, &page4);
 
@@ -1073,11 +1509,442 @@ impl SettingsWindow {
         diag_top_row.addArrangedSubview(&diag_event_label);
         ui::add_card_row(mtm, &diag_stack, false, &diag_top_row);
         let diag_snapshot_label = ui::mono_caption(mtm, "—");
+        diag_snapshot_label.setSelectable(true);
         ui::add_card_row(mtm, &diag_stack, true, &diag_snapshot_label);
         page4.addArrangedSubview(&diag_card);
         ui::pin_full_width(&diag_card, &page4);
 
-        let page_views = vec![page0, page1, page2, page3, page4];
+        // ===== Page 5: 运行日志（视觉事件时间线 + 可切换原始日志文本） =====
+        let page5 = ui::vstack(mtm, 11.0);
+
+        // Top summary KPI strip matching persistent counters
+        let (log_kpi_card, log_kpi_stack) = ui::grouped_card(mtm);
+        let log_kpi_row = ui::hstack(mtm, 0.0);
+        unsafe {
+            let _: () = msg_send![&*log_kpi_row, setDistribution: 1_isize];
+        }
+        let mk_log_kpi = |title: &str, sym: &str, color: &NSColor| {
+            let box_row = ui::hstack(mtm, 10.0);
+            let badge = NSView::new(mtm);
+            badge.setTranslatesAutoresizingMaskIntoConstraints(false);
+            badge.setWantsLayer(true);
+            if let Some(layer) = badge.layer() {
+                let bg = ui::with_alpha(color, 0.16);
+                unsafe {
+                    let _: () = msg_send![&*layer, setCornerRadius: 10.0_f64];
+                    layer.setBackgroundColor(Some(&bg.CGColor()));
+                }
+                ui::set_continuous_curve(&layer);
+            }
+            let ic = ui::sf_icon(mtm, sym, 14.0, color);
+            badge.addSubview(&ic);
+            let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                &objc2_foundation::NSArray::from_retained_slice(&[
+                    ui::eq_const(&badge.widthAnchor(), 34.0),
+                    ui::eq_const(&badge.heightAnchor(), 34.0),
+                    ic.centerXAnchor().constraintEqualToAnchor(&badge.centerXAnchor()),
+                    ic.centerYAnchor().constraintEqualToAnchor(&badge.centerYAnchor()),
+                ]),
+            );
+            let col = ui::vstack(mtm, 0.5);
+            let val = ui::label(mtm, "0", &ui::bold_font(20.0), color);
+            let cap = ui::caption_label(mtm, title);
+            col.addArrangedSubview(&val);
+            col.addArrangedSubview(&cap);
+            box_row.addArrangedSubview(&badge);
+            box_row.addArrangedSubview(&col);
+            let wrap = ui::inset_box(mtm, &box_row, 2.0, 6.0, 2.0, 6.0);
+            (wrap, val)
+        };
+        let (kpi_l, log_stat_locks) = mk_log_kpi("累计锁定", "lock.fill", &NSColor::labelColor());
+        let (kpi_a, log_stat_auto) =
+            mk_log_kpi("离开自动锁", "figure.walk", &NSColor::systemOrangeColor());
+        let (kpi_u, log_stat_unlocks) =
+            mk_log_kpi("接近解锁", "lock.open.fill", &NSColor::systemGreenColor());
+        log_kpi_row.addArrangedSubview(&kpi_l);
+        log_kpi_row.addArrangedSubview(&kpi_a);
+        log_kpi_row.addArrangedSubview(&kpi_u);
+        ui::add_card_row(mtm, &log_kpi_stack, false, &log_kpi_row);
+        page5.addArrangedSubview(&log_kpi_card);
+        ui::pin_full_width(&log_kpi_card, &page5);
+
+        // Filter capsule bar + view mode / utility actions
+        let log_filter_labels = ["关键", "锁屏", "解锁", "接近", "权限", "全部"];
+        let mut log_filter_buttons = Vec::new();
+        for (idx, title) in log_filter_labels.iter().enumerate() {
+            let b = ui::preset_button(
+                mtm,
+                title,
+                idx as isize,
+                idx == 0,
+                Some(&target),
+                sel!(selectLogFilter:),
+            );
+            log_filter_buttons.push(b);
+        }
+        let log_seg = ui::segmented_pill_bar(mtm, &log_filter_buttons);
+
+        let log_tools = ui::hstack(mtm, 6.0);
+        let log_mode_btn = ui::capsule_asset_button(
+            mtm,
+            "原始文本",
+            None,
+            Some(&target),
+            sel!(toggleLogRawMode:),
+        );
+        let log_copy_btn =
+            ui::capsule_asset_button(mtm, "复制", None, Some(&target), sel!(copyLogs:));
+        let log_clear_btn =
+            ui::capsule_asset_button(mtm, "清空", None, Some(&target), sel!(clearLogs:));
+        let log_open_dir_btn =
+            ui::capsule_asset_button(mtm, "目录", None, Some(&target), sel!(openLogs:));
+        log_tools.addArrangedSubview(&log_mode_btn);
+        log_tools.addArrangedSubview(&log_copy_btn);
+        log_tools.addArrangedSubview(&log_clear_btn);
+        log_tools.addArrangedSubview(&log_open_dir_btn);
+
+        let log_toolbar = ui::hstack(mtm, 8.0);
+        log_toolbar.addArrangedSubview(&log_seg);
+        log_toolbar.addArrangedSubview(&ui::spacer(mtm));
+        log_toolbar.addArrangedSubview(&log_tools);
+        page5.addArrangedSubview(&log_toolbar);
+        ui::pin_full_width(&log_toolbar, &page5);
+
+        let log_meta_label = ui::caption_label(mtm, "时间线 · 最新事件排在最上方");
+        log_meta_label.setSelectable(true);
+        let log_meta_wrap = ui::inset_box(mtm, &log_meta_label, 0.0, 12.0, 0.0, 4.0);
+        page5.addArrangedSubview(&log_meta_wrap);
+        ui::pin_full_width(&log_meta_wrap, &page5);
+
+        // Visual event timeline card (default)
+        let (log_timeline_card, log_timeline_stack) = ui::grouped_card(mtm);
+        page5.addArrangedSubview(&log_timeline_card);
+        ui::pin_full_width(&log_timeline_card, &page5);
+
+        // Raw monospace log card (toggled via 「原始文本」)
+        let (log_raw_card, log_raw_stack) = ui::grouped_card(mtm);
+        let log_scroll = NSScrollView::new(mtm);
+        log_scroll.setHasVerticalScroller(true);
+        log_scroll.setDrawsBackground(false);
+        log_scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[ui::eq_const(
+                &log_scroll.heightAnchor(),
+                360.0,
+            )]),
+        );
+        let log_doc = ui::NKFlippedView::new(mtm);
+        log_doc.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let log_text_label = ui::mono_caption(mtm, "（暂无日志记录）");
+        log_text_label.setSelectable(true);
+        log_text_label.setTextColor(Some(&NSColor::labelColor()));
+        let log_text_wrap = ui::inset_box(mtm, &log_text_label, 4.0, 2.0, 6.0, 8.0);
+        log_doc.addSubview(&log_text_wrap);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                log_text_wrap.topAnchor().constraintEqualToAnchor(&log_doc.topAnchor()),
+                log_text_wrap.bottomAnchor().constraintEqualToAnchor(&log_doc.bottomAnchor()),
+                log_text_wrap.leadingAnchor().constraintEqualToAnchor(&log_doc.leadingAnchor()),
+                log_text_wrap.trailingAnchor().constraintEqualToAnchor(&log_doc.trailingAnchor()),
+            ]),
+        );
+        log_scroll.setDocumentView(Some(&log_doc));
+        let log_clip = log_scroll.contentView();
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                log_doc.leadingAnchor().constraintEqualToAnchor(&log_clip.leadingAnchor()),
+                log_doc.trailingAnchor().constraintEqualToAnchor(&log_clip.trailingAnchor()),
+                log_doc.topAnchor().constraintEqualToAnchor(&log_clip.topAnchor()),
+            ]),
+        );
+        let log_raw_wrap = ui::inset_box(mtm, &log_scroll, 8.0, 14.0, 10.0, 14.0);
+        log_raw_stack.addArrangedSubview(&log_raw_wrap);
+        ui::pin_full_width(&log_raw_wrap, &log_raw_stack);
+        log_raw_card.setHidden(true);
+        page5.addArrangedSubview(&log_raw_card);
+        ui::pin_full_width(&log_raw_card, &page5);
+
+        // ===== Page 6: 关于（参考 SteveMail AboutView，使用真实品牌 Icon） =====
+        let page6 = ui::vstack(mtm, 12.0);
+
+        // Header: AppIcon + name + subtitle + version pill + feature pills
+        let about_hero = ui::vstack(mtm, 8.0);
+        about_hero.setAlignment(objc2_app_kit::NSLayoutAttribute::CenterX);
+        let about_icon = ui::asset_image_view(
+            mtm,
+            "icons/nearkey-badge.png",
+            80.0,
+            Some("key.radiowaves.forward.fill"),
+            Some(&NSColor::controlAccentColor()),
+        );
+        about_hero.addArrangedSubview(&about_icon);
+        about_hero.addArrangedSubview(&ui::label(
+            mtm,
+            "NearKey 近钥",
+            &ui::bold_font(22.0),
+            &NSColor::labelColor(),
+        ));
+        let about_sub = ui::caption_label(
+            mtm,
+            "轻量化原生 macOS 蓝牙近场自动锁屏 / 解锁菜单栏工具",
+        );
+        about_sub.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        about_hero.addArrangedSubview(&about_sub);
+
+        let ver_btn = ui::capsule_asset_button(
+            mtm,
+            "Version 0.1.0 (1)  ·  点击复制",
+            None,
+            Some(&target),
+            sel!(copyAboutVersion:),
+        );
+        about_hero.addArrangedSubview(&ver_btn);
+
+        let tags_row = ui::hstack(mtm, 6.0);
+        for (tag, tint) in [
+            ("Rust + objc2", NSColor::systemOrangeColor()),
+            ("Liquid Glass", NSColor::systemBlueColor()),
+            ("BLE Local-Only", NSColor::systemGreenColor()),
+            ("MIT License", NSColor::systemIndigoColor()),
+        ] {
+            let (chip, _) = ui::status_chip(mtm, tag, &tint);
+            tags_row.addArrangedSubview(&chip);
+        }
+        about_hero.addArrangedSubview(&tags_row);
+        let about_hero_wrap = ui::inset_box(mtm, &about_hero, 6.0, 10.0, 4.0, 10.0);
+        page6.addArrangedSubview(&about_hero_wrap);
+        ui::pin_full_width(&about_hero_wrap, &page6);
+
+        // Overview card
+        let about_ov_hdr = ui::section_header_row(mtm, "软件简介", None);
+        page6.addArrangedSubview(&about_ov_hdr);
+        ui::pin_full_width(&about_ov_hdr, &page6);
+        let (about_ov_card, about_ov_stack) = ui::grouped_card(mtm);
+        let about_ov_text = ui::wrapping_label(
+            mtm,
+            "NearKey 使用 Rust 与 objc2 原生 AppKit 构建（零 WebView、零 Swift 运行时依赖），通过 iPhone / Apple Watch 的低功耗蓝牙广播信号强度判断离席与靠近状态，自动锁屏、唤醒显示器并可选定向投递密码解锁。所有配置与密码仅保存在本机 UserDefaults 与 macOS 钥匙串中，不上传任何服务器。",
+            &ui::system_font(12.5),
+            &NSColor::labelColor(),
+        );
+        ui::add_card_row(mtm, &about_ov_stack, false, &about_ov_text);
+        page6.addArrangedSubview(&about_ov_card);
+        ui::pin_full_width(&about_ov_card, &page6);
+
+        // Contact & Social Links (Real brand icons: Web, X, Telegram, Mail, GitHub)
+        let social_hdr = ui::section_header_row(mtm, "联系作者与反馈", None);
+        page6.addArrangedSubview(&social_hdr);
+        ui::pin_full_width(&social_hdr, &page6);
+        let (social_card, social_stack) = ui::grouped_card(mtm);
+        for (idx, item) in ABOUT_SOCIAL_LINKS.iter().enumerate() {
+            let row = ui::hstack(mtm, 12.0);
+            row.addArrangedSubview(&ui::asset_image_view(
+                mtm,
+                item.icon_path,
+                30.0,
+                Some(item.fallback_symbol),
+                None,
+            ));
+            let text_col = ui::vstack(mtm, 1.5);
+            text_col.addArrangedSubview(&ui::body_label(mtm, item.title));
+            text_col.addArrangedSubview(&ui::caption_label(mtm, item.subtitle));
+            row.addArrangedSubview(&text_col);
+            row.addArrangedSubview(&ui::spacer(mtm));
+            let btn = ui::capsule_asset_button(
+                mtm,
+                "打开 ↗",
+                None,
+                Some(&target),
+                sel!(openSocialLink:),
+            );
+            btn.setTag(idx as isize);
+            row.addArrangedSubview(&btn);
+            ui::add_card_row(mtm, &social_stack, idx > 0, &row);
+        }
+        page6.addArrangedSubview(&social_card);
+        ui::pin_full_width(&social_card, &page6);
+
+        // Version & system info
+        let sys_hdr = ui::section_header_row(mtm, "版本与诊断信息", None);
+        page6.addArrangedSubview(&sys_hdr);
+        ui::pin_full_width(&sys_hdr, &page6);
+        let (sys_card, sys_stack) = ui::grouped_card(mtm);
+        let sys_row = ui::hstack(mtm, 12.0);
+        sys_row.addArrangedSubview(&ui::asset_image_view(
+            mtm,
+            "icons/ui/gauge-color.png",
+            28.0,
+            Some("cpu.fill"),
+            None,
+        ));
+        let sys_col = ui::vstack(mtm, 2.0);
+        sys_col.addArrangedSubview(&ui::body_label(mtm, "复制系统与版本信息"));
+        sys_col.addArrangedSubview(&ui::caption_label(mtm, &system_diagnostics_line()));
+        sys_row.addArrangedSubview(&sys_col);
+        sys_row.addArrangedSubview(&ui::spacer(mtm));
+        let copy_sys_btn = ui::capsule_asset_button(
+            mtm,
+            "复制",
+            None,
+            Some(&target),
+            sel!(copyAboutSysInfo:),
+        );
+        sys_row.addArrangedSubview(&copy_sys_btn);
+        ui::add_card_row(mtm, &sys_stack, false, &sys_row);
+
+        let rn_row = ui::hstack(mtm, 12.0);
+        rn_row.addArrangedSubview(&ui::asset_image_view(
+            mtm,
+            "icons/about/license-brand.png",
+            28.0,
+            Some("doc.plaintext.fill"),
+            None,
+        ));
+        let rn_col = ui::vstack(mtm, 2.0);
+        rn_col.addArrangedSubview(&ui::body_label(mtm, "版本发布记录"));
+        rn_col.addArrangedSubview(&ui::caption_label(mtm, "github.com/zxfccmm4/NearKey/releases"));
+        rn_row.addArrangedSubview(&rn_col);
+        rn_row.addArrangedSubview(&ui::spacer(mtm));
+        let rn_btn = ui::capsule_asset_button(
+            mtm,
+            "打开 ↗",
+            None,
+            Some(&target),
+            sel!(openLegalLink:),
+        );
+        rn_btn.setTag(1);
+        rn_row.addArrangedSubview(&rn_btn);
+        ui::add_card_row(mtm, &sys_stack, true, &rn_row);
+        page6.addArrangedSubview(&sys_card);
+        ui::pin_full_width(&sys_card, &page6);
+
+        // Acknowledgements & Open Source Stack (Real brand icons: Rust, GitHub/objc2, Apple, Swift)
+        let ack_hdr = ui::section_header_row(mtm, "致谢与技术栈", None);
+        page6.addArrangedSubview(&ack_hdr);
+        ui::pin_full_width(&ack_hdr, &page6);
+        let (ack_card, ack_stack) = ui::grouped_card(mtm);
+        for (idx, item) in ABOUT_ACK_LINKS.iter().enumerate() {
+            let row = ui::hstack(mtm, 12.0);
+            row.addArrangedSubview(&ui::asset_image_view(
+                mtm,
+                item.icon_path,
+                30.0,
+                Some(item.fallback_symbol),
+                None,
+            ));
+            let text_col = ui::vstack(mtm, 1.5);
+            text_col.addArrangedSubview(&ui::body_label(mtm, item.title));
+            text_col.addArrangedSubview(&ui::caption_label(mtm, item.subtitle));
+            row.addArrangedSubview(&text_col);
+            row.addArrangedSubview(&ui::spacer(mtm));
+            let btn = ui::capsule_asset_button(
+                mtm,
+                "打开 ↗",
+                None,
+                Some(&target),
+                sel!(openAckLink:),
+            );
+            btn.setTag(idx as isize);
+            row.addArrangedSubview(&btn);
+            ui::add_card_row(mtm, &ack_stack, idx > 0, &row);
+        }
+        page6.addArrangedSubview(&ack_card);
+        ui::pin_full_width(&ack_card, &page6);
+
+        // Legal & Open Source Licenses
+        let legal_hdr = ui::section_header_row(mtm, "法律与开源许可", None);
+        page6.addArrangedSubview(&legal_hdr);
+        ui::pin_full_width(&legal_hdr, &page6);
+        let (legal_card, legal_stack) = ui::grouped_card(mtm);
+
+        let priv_row = ui::hstack(mtm, 12.0);
+        priv_row.addArrangedSubview(&ui::asset_image_view(
+            mtm,
+            "icons/about/privacy-brand.png",
+            30.0,
+            Some("hand.raised.fill"),
+            None,
+        ));
+        let priv_col = ui::vstack(mtm, 1.5);
+        priv_col.addArrangedSubview(&ui::body_label(mtm, "隐私说明"));
+        priv_col.addArrangedSubview(&ui::caption_label(
+            mtm,
+            "零遥测、零云端上传；密码仅存储在本地 macOS 钥匙串（AfterFirstUnlockThisDeviceOnly）",
+        ));
+        priv_row.addArrangedSubview(&priv_col);
+        ui::add_card_row(mtm, &legal_stack, false, &priv_row);
+
+        let lic_row = ui::hstack(mtm, 12.0);
+        lic_row.addArrangedSubview(&ui::asset_image_view(
+            mtm,
+            "icons/about/license-brand.png",
+            30.0,
+            Some("doc.text.fill"),
+            None,
+        ));
+        let lic_col = ui::vstack(mtm, 1.5);
+        lic_col.addArrangedSubview(&ui::body_label(mtm, "开源协议（MIT License）"));
+        lic_col.addArrangedSubview(&ui::caption_label(
+            mtm,
+            "NearKey 使用 MIT 协议开源；依赖的 Rust crate 为 MIT / Apache-2.0 许可",
+        ));
+        lic_row.addArrangedSubview(&lic_col);
+        lic_row.addArrangedSubview(&ui::spacer(mtm));
+        let lic_btn = ui::capsule_asset_button(
+            mtm,
+            "查看 ↗",
+            None,
+            Some(&target),
+            sel!(openLegalLink:),
+        );
+        lic_btn.setTag(0);
+        lic_row.addArrangedSubview(&lic_btn);
+        ui::add_card_row(mtm, &legal_stack, true, &lic_row);
+
+        let eula_row = ui::hstack(mtm, 12.0);
+        eula_row.addArrangedSubview(&ui::asset_image_view(
+            mtm,
+            "icons/about/lock-brand.png",
+            30.0,
+            Some("checkmark.seal.fill"),
+            None,
+        ));
+        let eula_col = ui::vstack(mtm, 1.5);
+        eula_col.addArrangedSubview(&ui::body_label(mtm, "使用与安全免责声明"));
+        eula_col.addArrangedSubview(&ui::caption_label(
+            mtm,
+            "被动 BLE RSSI 受环境影响且不防伪造，仅作便利工具而非密码学安全边界",
+        ));
+        eula_row.addArrangedSubview(&eula_col);
+        ui::add_card_row(mtm, &legal_stack, true, &eula_row);
+
+        page6.addArrangedSubview(&legal_card);
+        ui::pin_full_width(&legal_card, &page6);
+
+        // Made with love footer
+        let footer = ui::vstack(mtm, 4.0);
+        footer.setAlignment(objc2_app_kit::NSLayoutAttribute::CenterX);
+        let made_row = ui::hstack(mtm, 5.0);
+        made_row.addArrangedSubview(&ui::asset_image_view(
+            mtm,
+            "icons/about/heart-color.png",
+            14.0,
+            Some("heart.fill"),
+            Some(&NSColor::systemRedColor()),
+        ));
+        made_row.addArrangedSubview(&ui::caption_label(mtm, "Made with love by Steve"));
+        footer.addArrangedSubview(&made_row);
+        let copy_lbl = ui::label(
+            mtm,
+            "© 2026–2027 NearKey · zxfccmm4 · MIT License",
+            &ui::system_font(11.0),
+            &NSColor::tertiaryLabelColor(),
+        );
+        footer.addArrangedSubview(&copy_lbl);
+        let footer_wrap = ui::inset_box(mtm, &footer, 6.0, 0.0, 10.0, 0.0);
+        page6.addArrangedSubview(&footer_wrap);
+        ui::pin_full_width(&footer_wrap, &page6);
+
+        let page_views = vec![page0, page1, page2, page3, page4, page5, page6];
         for (idx, pv) in page_views.iter().enumerate() {
             pv.setHidden(idx != 0);
             body_host.addArrangedSubview(pv);
@@ -1179,14 +2046,33 @@ impl SettingsWindow {
             perm_ax_status,
             perm_pe_icon_slot,
             perm_pe_status,
+            perm_li_icon_slot,
+            perm_li_status,
+            stats_locks_label,
+            stats_auto_locks_label,
+            stats_unlocks_label,
             diag_event_label,
             diag_snapshot_label,
+            log_stat_locks,
+            log_stat_auto,
+            log_stat_unlocks,
+            log_filter_buttons,
+            log_mode_btn,
+            log_timeline_card,
+            log_timeline_stack,
+            log_raw_card,
+            log_text_label,
+            log_meta_label,
             last_hero_key: RefCell::new((Presence::Unknown, false, String::new(), false)),
             last_hero_bars: RefCell::new(None),
             last_side_bt_ok: RefCell::new(None),
-            last_perm_icons: RefCell::new((None, None, None)),
+            last_perm_icons: RefCell::new((None, None, None, None)),
             last_zone_key: RefCell::new((i32::MIN, i32::MIN, None)),
             last_device_signature: RefCell::new(String::new()),
+            last_log_tick: Cell::new(0),
+            last_log_filter: Cell::new(0),
+            last_log_raw_mode: Cell::new(false),
+            last_log_signature: RefCell::new(String::new()),
         }
     }
 
@@ -1619,6 +2505,7 @@ impl SettingsWindow {
             Some(model.is_bluetooth_allowed()),
             Some(model.accessibility_trusted),
             Some(model.post_event_access),
+            Some(model.listen_event_access),
         );
         if *self.last_perm_icons.borrow() != perm_key {
             *self.last_perm_icons.borrow_mut() = perm_key;
@@ -1626,6 +2513,7 @@ impl SettingsWindow {
                 (&self.perm_bt_icon_slot, model.is_bluetooth_allowed()),
                 (&self.perm_ax_icon_slot, model.accessibility_trusted),
                 (&self.perm_pe_icon_slot, model.post_event_access),
+                (&self.perm_li_icon_slot, model.listen_event_access),
             ] {
                 let subs = slot.subviews();
                 for i in (0..subs.count()).rev() {
@@ -1672,7 +2560,128 @@ impl SettingsWindow {
             model.post_event_access,
             if model.post_event_access { "已授权" } else { "未授权" },
         );
+        set_perm(
+            &self.perm_li_status,
+            model.listen_event_access,
+            if model.listen_event_access { "已授权" } else { "未授权" },
+        );
+        set_text(&self.stats_locks_label, &model.settings.lock_count.to_string());
+        set_text(&self.stats_auto_locks_label, &model.settings.auto_lock_count.to_string());
+        set_text(
+            &self.stats_unlocks_label,
+            &model.settings.proximity_unlock_count.to_string(),
+        );
         set_text(&self.diag_event_label, &format!("最近事件：{}", model.last_event));
         set_text(&self.diag_snapshot_label, &model.screen_lock_snapshot_text);
+
+        // Refresh visual event timeline / raw log viewer only when tab 5 is visible.
+        set_text(&self.log_stat_locks, &model.settings.lock_count.to_string());
+        set_text(&self.log_stat_auto, &model.settings.auto_lock_count.to_string());
+        set_text(
+            &self.log_stat_unlocks,
+            &model.settings.proximity_unlock_count.to_string(),
+        );
+        let filter_mode = self.target.ivars().log_filter_mode.get();
+        let raw_mode = self.target.ivars().log_raw_mode.get();
+        let filter_changed =
+            self.last_log_filter.get() != filter_mode || self.last_log_raw_mode.get() != raw_mode;
+        let next_tick = self.last_log_tick.get().wrapping_add(1);
+        self.last_log_tick.set(next_tick);
+        if active == 5 && (filter_changed || next_tick <= 2 || next_tick % 2 == 0) {
+            self.last_log_filter.set(filter_mode);
+            self.last_log_raw_mode.set(raw_mode);
+            for (idx, btn) in self.log_filter_buttons.iter().enumerate() {
+                ui::style_preset_button(btn, idx == filter_mode);
+            }
+            self.log_mode_btn.setTitle(&NSString::from_str(if raw_mode {
+                "时间线"
+            } else {
+                "原始文本"
+            }));
+            self.log_timeline_card.setHidden(raw_mode);
+            self.log_raw_card.setHidden(!raw_mode);
+
+            let (events, counts) = crate::log::read_recent_events(240);
+            let filtered: Vec<_> = events
+                .into_iter()
+                .filter(|ev| match_log_filter(ev, filter_mode))
+                .take(80)
+                .collect();
+            let sig = format!(
+                "{filter_mode}:{raw_mode}:{}:{}",
+                filtered.len(),
+                filtered
+                    .first()
+                    .map(|e| e.raw.as_str())
+                    .unwrap_or("")
+            );
+            if *self.last_log_signature.borrow() != sig {
+                *self.last_log_signature.borrow_mut() = sig;
+                let filter_name = match filter_mode {
+                    1 => "锁屏",
+                    2 => "解锁",
+                    3 => "接近 / 离开",
+                    4 => "权限",
+                    5 => "全部（含心跳与界面记录）",
+                    _ => "关键事件（已过滤心跳与窗口记录）",
+                };
+                let full_path = crate::log::log_file_path().display().to_string();
+                set_text(
+                    &self.log_meta_label,
+                    &format!(
+                        "{filter_name} · 当前 {} 条（共关键 {} · 锁屏 {} · 解锁 {} · 权限 {}）",
+                        filtered.len(),
+                        counts.key_events,
+                        counts.lock_events,
+                        counts.unlock_events,
+                        counts.perm_events,
+                    ),
+                );
+                self.log_meta_label
+                    .setToolTip(Some(&NSString::from_str(&full_path)));
+
+                if raw_mode {
+                    let raw_text = if filtered.is_empty() {
+                        "（当前筛选下暂无日志记录）".to_string()
+                    } else {
+                        filtered
+                            .iter()
+                            .map(|e| e.raw.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    set_text(&self.log_text_label, &raw_text);
+                } else {
+                    let arranged = self.log_timeline_stack.arrangedSubviews();
+                    for i in (0..arranged.count()).rev() {
+                        let v = arranged.objectAtIndex(i);
+                        self.log_timeline_stack.removeArrangedSubview(&v);
+                        v.removeFromSuperview();
+                    }
+                    if filtered.is_empty() {
+                        let empty_row = ui::hstack(mtm, 10.0);
+                        empty_row.addArrangedSubview(&ui::sf_icon(
+                            mtm,
+                            "tray",
+                            16.0,
+                            &NSColor::secondaryLabelColor(),
+                        ));
+                        let empty_col = ui::vstack(mtm, 2.0);
+                        empty_col.addArrangedSubview(&ui::body_label(mtm, "当前筛选下暂无事件记录"));
+                        empty_col.addArrangedSubview(&ui::caption_label(
+                            mtm,
+                            "尝试切换上方分类（如「关键」或「全部」），或在离开/靠近触发后自动更新。",
+                        ));
+                        empty_row.addArrangedSubview(&empty_col);
+                        ui::add_card_row(mtm, &self.log_timeline_stack, false, &empty_row);
+                    } else {
+                        for (idx, ev) in filtered.iter().enumerate() {
+                            let row = build_log_event_row(mtm, ev);
+                            ui::add_card_row(mtm, &self.log_timeline_stack, idx > 0, &row);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

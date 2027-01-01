@@ -35,6 +35,15 @@ pub struct StoredSettings {
     /// Opt-in for macOS 27's Platform SSO lock screen (off by default).
     #[serde(default)]
     pub allow_platform_sso: bool,
+    /// Persistent counter of total screen locks triggered (auto or manual).
+    #[serde(default)]
+    pub lock_count: u64,
+    /// Persistent counter of auto-locks triggered by proximity leaving.
+    #[serde(default)]
+    pub auto_lock_count: u64,
+    /// Persistent counter of successful unlocks after approaching the Mac.
+    #[serde(default)]
+    pub proximity_unlock_count: u64,
 }
 
 fn default_true() -> bool {
@@ -51,6 +60,9 @@ impl Default for StoredSettings {
             wake_on_proximity: true,
             onboarding_completed: false,
             allow_platform_sso: false,
+            lock_count: 0,
+            auto_lock_count: 0,
+            proximity_unlock_count: 0,
         }
     }
 }
@@ -95,6 +107,7 @@ pub struct AppModel {
     pub bluetooth_auth_raw: i64,
     pub accessibility_trusted: bool,
     pub post_event_access: bool,
+    pub listen_event_access: bool,
     pub has_password: bool,
     pub launch_at_login: bool,
     pub launch_at_login_status_text: String,
@@ -116,6 +129,7 @@ impl Default for AppModel {
             bluetooth_auth_raw: 0,
             accessibility_trusted: false,
             post_event_access: false,
+            listen_event_access: false,
             has_password: false,
             launch_at_login: false,
             launch_at_login_status_text: "未启用".to_string(),
