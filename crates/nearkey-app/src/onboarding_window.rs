@@ -140,7 +140,7 @@ impl NKOnboardingTarget {
 pub struct OnboardingWindow {
     window: Retained<NSWindow>,
     target: Retained<NKOnboardingTarget>,
-    step_dots: Vec<Retained<NSView>>,
+    step_dots: Vec<(Retained<NSView>, Retained<objc2_app_kit::NSLayoutConstraint>)>,
     step_pages: Vec<Retained<NSStackView>>,
     prev_btn: Retained<NSButton>,
     next_btn: Retained<NSButton>,
@@ -148,6 +148,7 @@ pub struct OnboardingWindow {
     perm_status: Retained<NSTextField>,
     pw_status: Retained<NSTextField>,
     device_list_stack: Retained<NSStackView>,
+    preset_buttons: Vec<Retained<NSButton>>,
     preset_status: Retained<NSTextField>,
     last_device_signature: RefCell<String>,
 }
@@ -177,44 +178,52 @@ impl OnboardingWindow {
 
         let target = NKOnboardingTarget::new(mtm);
 
-        // Top step indicator dots
-        let dots_row = ui::hstack(mtm, 8.0);
+        // Top capsule step indicator dots (Direction 01)
+        let dots_row = ui::hstack(mtm, 7.0);
         dots_row.addArrangedSubview(&ui::spacer(mtm));
         let mut step_dots = Vec::new();
-        for _ in 0..TOTAL_STEPS {
+        for idx in 0..TOTAL_STEPS {
             let dot = NSView::new(mtm);
             dot.setTranslatesAutoresizingMaskIntoConstraints(false);
             dot.setWantsLayer(true);
             if let Some(layer) = dot.layer() {
                 unsafe {
-                    let _: () = msg_send![&*layer, setCornerRadius: 4.0_f64];
+                    let _: () = msg_send![&*layer, setCornerRadius: 3.5_f64];
                 }
             }
+            let w_constraint = ui::eq_const(&dot.widthAnchor(), if idx == 0 { 20.0 } else { 7.0 });
             let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
                 &objc2_foundation::NSArray::from_retained_slice(&[
-                    ui::eq_const(&dot.widthAnchor(), 8.0),
-                    ui::eq_const(&dot.heightAnchor(), 8.0),
+                    w_constraint.clone(),
+                    ui::eq_const(&dot.heightAnchor(), 7.0),
                 ]),
             );
             dots_row.addArrangedSubview(&dot);
-            step_dots.push(dot);
+            step_dots.push((dot, w_constraint));
         }
         dots_row.addArrangedSubview(&ui::spacer(mtm));
 
-        // Step 0: Welcome
-        let page0 = ui::vstack(mtm, 12.0);
+        // Step 0: Welcome (real Apple device images flanking the Icon Composer NearKey badge)
+        let page0 = ui::vstack(mtm, 14.0);
         page0.setAlignment(objc2_app_kit::NSLayoutAttribute::CenterX);
-        page0.addArrangedSubview(&ui::icon_badge(
+        let hero_trio = ui::hstack(mtm, 12.0);
+        hero_trio.addArrangedSubview(&ui::device_stage_badge(mtm, "iPhone", true, 58.0, None));
+        hero_trio.addArrangedSubview(&ui::asset_image_view(
             mtm,
-            "key.radiowaves.forward.fill",
-            68.0,
-            &NSColor::controlAccentColor(),
+            "icons/nearkey-badge.png",
+            74.0,
+            Some("key.radiowaves.forward.fill"),
+            Some(&NSColor::controlAccentColor()),
         ));
+        hero_trio.addArrangedSubview(&ui::device_stage_badge(mtm, "Apple Watch", true, 58.0, None));
+        page0.addArrangedSubview(&hero_trio);
         page0.addArrangedSubview(&ui::title_label(mtm, "欢迎使用 NearKey"));
-        page0.addArrangedSubview(&ui::caption_label(
+        let welcome_sub = ui::caption_label(
             mtm,
             "用 iPhone 或 Apple Watch 的蓝牙信号判断你是否在桌前。\n走开自动锁屏，回来可选自动解锁（默认关闭）。",
-        ));
+        );
+        welcome_sub.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        page0.addArrangedSubview(&welcome_sub);
 
         // Step 1: Bluetooth & Permissions
         let page1 = ui::vstack(mtm, 10.0);
@@ -265,11 +274,19 @@ impl OnboardingWindow {
         ));
         let (pr_card, pr_stack) = ui::grouped_card(mtm);
         let p_row = ui::hstack(mtm, 8.0);
+        let mut preset_buttons = Vec::new();
         for (idx, preset) in DistancePreset::ALL.iter().enumerate() {
-            let btn = ui::button(mtm, preset.title(), Some(&target), sel!(selectPreset:));
-            btn.setTag(idx as isize);
-            p_row.addArrangedSubview(&btn);
+            let btn = ui::preset_button(
+                mtm,
+                preset.title(),
+                idx as isize,
+                idx == 1,
+                Some(&target),
+                sel!(selectPreset:),
+            );
+            preset_buttons.push(btn);
         }
+        p_row.addArrangedSubview(&ui::segmented_pill_bar(mtm, &preset_buttons));
         p_row.addArrangedSubview(&ui::spacer(mtm));
         let preset_status = ui::caption_label(mtm, "当前范围：靠近至 ≈1.1 m 解锁 / 远离至 ≈11.2 m 锁定");
         ui::add_card_row(mtm, &pr_stack, false, &p_row);
@@ -306,10 +323,23 @@ impl OnboardingWindow {
             ui::pin_full_width(p, &stage);
         }
 
-        // Bottom navigation bar
+        // Bottom navigation bar (macOS 26 capsule primary/secondary buttons)
         let footer = ui::hstack(mtm, 10.0);
-        let prev_btn = ui::button(mtm, "上一步", Some(&target), sel!(prevStep:));
-        let next_btn = ui::button(mtm, "下一步", Some(&target), sel!(nextStep:));
+        let prev_btn = ui::capsule_asset_button(mtm, "上一步", None, Some(&target), sel!(prevStep:));
+        let next_btn = ui::capsule_asset_button(mtm, "下一步", None, Some(&target), sel!(nextStep:));
+        unsafe {
+            let accent = NSColor::controlAccentColor();
+            let _: () = msg_send![&*next_btn, setBezelColor: &*accent];
+            let _: () = msg_send![&*next_btn, setContentTintColor: &*NSColor::whiteColor()];
+        }
+        next_btn.setControlSize(NSControlSize::Regular);
+        prev_btn.setControlSize(NSControlSize::Regular);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                ui::eq_const(&next_btn.heightAnchor(), 30.0),
+                ui::eq_const(&prev_btn.heightAnchor(), 30.0),
+            ]),
+        );
         next_btn.setKeyEquivalent(&NSString::from_str("\r"));
         footer.addArrangedSubview(&prev_btn);
         footer.addArrangedSubview(&ui::spacer(mtm));
@@ -327,7 +357,7 @@ impl OnboardingWindow {
         let layout = ui::inset_box(mtm, &root, 36.0, 28.0, 22.0, 28.0);
 
         if let Some(content) = window.contentView() {
-            let backdrop = ui::glass_window_backdrop(mtm);
+            let backdrop = ui::content_canvas_backdrop(mtm);
             content.addSubview(&backdrop);
             content.addSubview(&layout);
             let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
@@ -355,6 +385,7 @@ impl OnboardingWindow {
             perm_status,
             pw_status,
             device_list_stack,
+            preset_buttons,
             preset_status,
             last_device_signature: RefCell::new(String::new()),
         }
@@ -370,14 +401,18 @@ impl OnboardingWindow {
 
     pub fn refresh(&self, mtm: MainThreadMarker, model: &AppModel) {
         let cur = self.target.ivars().step.get();
-        for (idx, dot) in self.step_dots.iter().enumerate() {
+        for (idx, (dot, w_constraint)) in self.step_dots.iter().enumerate() {
+            let w: f64 = if idx == cur { 20.0 } else { 7.0 };
+            unsafe {
+                let _: () = msg_send![&**w_constraint, setConstant: w];
+            }
             if let Some(layer) = dot.layer() {
                 let color = if idx == cur {
                     NSColor::controlAccentColor()
                 } else if idx < cur {
                     ui::with_alpha(&NSColor::controlAccentColor(), 0.45)
                 } else {
-                    ui::with_alpha(&NSColor::tertiaryLabelColor(), 0.35)
+                    ui::with_alpha(&NSColor::tertiaryLabelColor(), 0.28)
                 };
                 layer.setBackgroundColor(Some(&color.CGColor()));
             }
@@ -431,10 +466,16 @@ impl OnboardingWindow {
                 "尚未保存（自动解锁默认关闭）"
             },
         );
+        let cfg = &model.settings.proximity;
+        for (idx, btn) in self.preset_buttons.iter().enumerate() {
+            let p = DistancePreset::ALL[idx];
+            let active = cfg.unlock_rssi == p.unlock_rssi() && cfg.lock_rssi == p.lock_rssi();
+            ui::style_preset_button(btn, active);
+        }
         self.preset_status.setStringValue(&NSString::from_str(&format!(
             "当前范围：靠近至 {} 解锁 / 远离至 {} 锁定",
-            nearkey_core::DistanceEstimate::describe(model.settings.proximity.unlock_rssi),
-            nearkey_core::DistanceEstimate::describe(model.settings.proximity.lock_rssi)
+            nearkey_core::DistanceEstimate::describe(cfg.unlock_rssi),
+            nearkey_core::DistanceEstimate::describe(cfg.lock_rssi)
         )));
 
         let named: Vec<_> = model
@@ -471,19 +512,36 @@ impl OnboardingWindow {
                 ui::add_card_row(mtm, &self.device_list_stack, false, &empty);
             } else {
                 for (idx, dev) in named.iter().enumerate() {
+                    if idx > 0 {
+                        let sep_wrap = NSView::new(mtm);
+                        sep_wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
+                        let sep = ui::separator(mtm);
+                        sep_wrap.addSubview(&sep);
+                        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                            &objc2_foundation::NSArray::from_retained_slice(&[
+                                sep.topAnchor().constraintEqualToAnchor(&sep_wrap.topAnchor()),
+                                sep.bottomAnchor().constraintEqualToAnchor(&sep_wrap.bottomAnchor()),
+                                ui::eq_anchor_const(&sep.leadingAnchor(), &sep_wrap.leadingAnchor(), 60.0),
+                                ui::eq_anchor_const(&sep.trailingAnchor(), &sep_wrap.trailingAnchor(), -12.0),
+                            ]),
+                        );
+                        self.device_list_stack.addArrangedSubview(&sep_wrap);
+                        ui::pin_full_width(&sep_wrap, &self.device_list_stack);
+                    }
                     let is_selected =
                         model.settings.selected_device_id.as_deref() == Some(dev.id.as_str());
                     let row = ui::hstack(mtm, 10.0);
-                    let tint = if is_selected {
-                        NSColor::controlAccentColor()
+                    let dev_tint = if is_selected {
+                        Some(NSColor::controlAccentColor())
                     } else {
-                        NSColor::secondaryLabelColor()
+                        None
                     };
-                    row.addArrangedSubview(&ui::sf_icon(
+                    row.addArrangedSubview(&ui::device_stage_badge(
                         mtm,
-                        ui::device_icon_name(&dev.name, dev.is_named),
-                        15.0,
-                        &tint,
+                        &dev.name,
+                        dev.is_named,
+                        36.0,
+                        dev_tint.as_deref(),
                     ));
                     row.addArrangedSubview(&ui::body_label(mtm, &dev.name));
                     row.addArrangedSubview(&ui::spacer(mtm));
@@ -492,17 +550,19 @@ impl OnboardingWindow {
                         mtm,
                         &nearkey_core::DistanceEstimate::describe(dev.rssi),
                     ));
-                    let btn = ui::button(
+                    let btn = ui::capsule_asset_button(
                         mtm,
                         if is_selected { "已选择 ✓" } else { "选择" },
+                        None,
                         Some(&self.target),
                         sel!(selectDeviceByTag:),
                     );
-                    btn.setControlSize(NSControlSize::Small);
                     btn.setTag(idx as isize);
                     btn.setEnabled(!is_selected);
                     row.addArrangedSubview(&btn);
-                    ui::add_card_row(mtm, &self.device_list_stack, idx > 0, &row);
+                    let row_wrap = ui::selectable_row_container(mtm, &row, is_selected);
+                    self.device_list_stack.addArrangedSubview(&row_wrap);
+                    ui::pin_full_width(&row_wrap, &self.device_list_stack);
                 }
             }
         }

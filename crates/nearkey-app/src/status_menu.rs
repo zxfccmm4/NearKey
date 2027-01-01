@@ -24,7 +24,7 @@ struct PopoverIvars {
     dist_label: Retained<NSTextField>,
     event_label: Retained<NSTextField>,
     pause_btn: Retained<NSButton>,
-    last_state: RefCell<(Presence, bool)>,
+    last_state: RefCell<(Presence, bool, String, bool)>,
     last_bars_rssi: RefCell<Option<i32>>,
     popover_ref: RefCell<Option<Retained<NSPopover>>>,
 }
@@ -128,22 +128,24 @@ impl StatusMenuController {
 
         let popover = NSPopover::new(mtm);
         popover.setBehavior(NSPopoverBehavior::Transient);
-        popover.setContentSize(NSSize::new(304.0, 236.0));
+        popover.setContentSize(NSSize::new(320.0, 228.0));
 
         let badge_slot = NSView::new(mtm);
         badge_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
         let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
             &objc2_foundation::NSArray::from_retained_slice(&[
-                ui::eq_const(&badge_slot.widthAnchor(), 44.0),
-                ui::eq_const(&badge_slot.heightAnchor(), 44.0),
+                ui::eq_const(&badge_slot.widthAnchor(), 48.0),
+                ui::eq_const(&badge_slot.heightAnchor(), 48.0),
             ]),
         );
-        badge_slot.addSubview(&ui::icon_badge(
-            mtm,
-            "lock.circle.fill",
-            44.0,
-            &NSColor::systemGrayColor(),
-        ));
+        let init_badge = ui::device_stage_badge(mtm, "", false, 48.0, None);
+        badge_slot.addSubview(&init_badge);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                init_badge.centerXAnchor().constraintEqualToAnchor(&badge_slot.centerXAnchor()),
+                init_badge.centerYAnchor().constraintEqualToAnchor(&badge_slot.centerYAnchor()),
+            ]),
+        );
 
         let bars_slot = NSView::new(mtm);
         bars_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -154,15 +156,22 @@ impl StatusMenuController {
             ]),
         );
 
-        let presence_label = ui::title_label(mtm, "等待信号");
+        let presence_label = ui::label(mtm, "等待信号", &ui::bold_font(16.0), &NSColor::labelColor());
         let device_label = ui::caption_label(mtm, "未选择设备");
         let rssi_label = ui::rssi_badge(mtm, "—");
-        rssi_label.setFont(Some(&ui::mono_font(13.0)));
+        rssi_label.setFont(Some(&ui::semibold_font(16.0)));
         rssi_label.setTextColor(Some(&NSColor::labelColor()));
-        let dist_label = ui::caption_label(mtm, "—");
+        let dist_label = ui::caption_label(mtm, "等待测距");
         let event_label = ui::caption_label(mtm, "最近事件：—");
 
         let pause_btn = ui::icon_button(mtm, "暂停监测", "pause.fill", None, sel!(togglePause:));
+        ui::set_capsule_bezel(&pause_btn);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[ui::eq_const(
+                &pause_btn.heightAnchor(),
+                32.0,
+            )]),
+        );
         let target_ivars = PopoverIvars {
             badge_slot: badge_slot.clone(),
             bars_slot: bars_slot.clone(),
@@ -172,7 +181,7 @@ impl StatusMenuController {
             dist_label: dist_label.clone(),
             event_label: event_label.clone(),
             pause_btn,
-            last_state: RefCell::new((Presence::Unknown, false)),
+            last_state: RefCell::new((Presence::Unknown, false, String::new(), false)),
             last_bars_rssi: RefCell::new(None),
             popover_ref: RefCell::new(None),
         };
@@ -190,7 +199,7 @@ impl StatusMenuController {
         let root = ui::vstack(mtm, 12.0);
         // Header hero
         let header = ui::hstack(mtm, 12.0);
-        let h_text = ui::vstack(mtm, 1.0);
+        let h_text = ui::vstack(mtm, 2.0);
         h_text.addArrangedSubview(&presence_label);
         h_text.addArrangedSubview(&device_label);
 
@@ -209,10 +218,16 @@ impl StatusMenuController {
         root.addArrangedSubview(&header);
         ui::pin_full_width(&header, &root);
 
-        // Quick action glass card
-        let (act_card, act_stack) = ui::grouped_card(mtm);
+        // Quick action row (high-contrast primary Lock + secondary Pause)
         let btn_row = ui::hstack(mtm, 8.0);
-        let lock_btn = ui::icon_button(mtm, "立即锁定", "lock.fill", Some(&target), sel!(manualLock:));
+        let lock_btn =
+            ui::primary_icon_button(mtm, "立即锁定", "lock.fill", Some(&target), sel!(manualLock:));
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[ui::eq_const(
+                &lock_btn.heightAnchor(),
+                32.0,
+            )]),
+        );
         lock_btn.setContentHuggingPriority_forOrientation(
             1.0,
             objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
@@ -228,13 +243,27 @@ impl StatusMenuController {
                 lock_btn.widthAnchor().constraintEqualToAnchor(&target.ivars().pause_btn.widthAnchor()),
             ]),
         );
-        ui::add_card_row(mtm, &act_stack, false, &btn_row);
-        ui::add_card_row(mtm, &act_stack, true, &event_label);
-        root.addArrangedSubview(&act_card);
-        ui::pin_full_width(&act_card, &root);
+        root.addArrangedSubview(&btn_row);
+        ui::pin_full_width(&btn_row, &root);
+
+        // Event line framed by subtle hairlines (no redundant nested glass card)
+        let sep_top = ui::separator(mtm);
+        root.addArrangedSubview(&sep_top);
+        ui::pin_full_width(&sep_top, &root);
+
+        let ev_row = ui::hstack(mtm, 8.0);
+        ev_row.addArrangedSubview(&ui::caption_label(mtm, "最近事件"));
+        ev_row.addArrangedSubview(&ui::spacer(mtm));
+        ev_row.addArrangedSubview(&event_label);
+        root.addArrangedSubview(&ev_row);
+        ui::pin_full_width(&ev_row, &root);
+
+        let sep_bot = ui::separator(mtm);
+        root.addArrangedSubview(&sep_bot);
+        ui::pin_full_width(&sep_bot, &root);
 
         // Clean borderless footer links
-        let footer = ui::hstack(mtm, 10.0);
+        let footer = ui::hstack(mtm, 12.0);
         let settings_btn =
             ui::icon_button(mtm, "设置…", "gearshape", Some(&target), sel!(showSettings:));
         settings_btn.setBordered(false);
@@ -250,6 +279,9 @@ impl StatusMenuController {
         quit_btn.setBordered(false);
         quit_btn.setControlSize(NSControlSize::Small);
         quit_btn.setFont(Some(&ui::system_font(12.0)));
+        unsafe {
+            let _: () = msg_send![&*quit_btn, setContentTintColor: &*NSColor::secondaryLabelColor()];
+        }
 
         footer.addArrangedSubview(&settings_btn);
         footer.addArrangedSubview(&wizard_btn);
@@ -320,23 +352,32 @@ impl StatusMenuController {
         }
 
         let iv = self.target.ivars();
-        let key = (model.presence, model.is_paused);
+        let sel_name = model.selected_device_name().to_string();
+        let has_sel = model.settings.selected_device_id.is_some();
+        let key = (model.presence, model.is_paused, sel_name.clone(), has_sel);
         if *iv.last_state.borrow() != key {
             *iv.last_state.borrow_mut() = key;
             let subs = iv.badge_slot.subviews();
             for i in (0..subs.count()).rev() {
                 subs.objectAtIndex(i).removeFromSuperview();
             }
-            let (badge_sym, tint) = if model.is_paused {
-                ("pause.circle.fill", NSColor::systemOrangeColor())
+            let tint = if model.is_paused {
+                NSColor::systemOrangeColor()
             } else {
                 match model.presence {
-                    Presence::Near => ("key.radiowaves.forward.fill", NSColor::systemGreenColor()),
-                    Presence::Away => ("key.radiowaves.forward", NSColor::systemRedColor()),
-                    Presence::Unknown => ("dot.radiowaves.left.and.right", NSColor::systemGrayColor()),
+                    Presence::Near => NSColor::systemGreenColor(),
+                    Presence::Away => NSColor::systemRedColor(),
+                    Presence::Unknown => NSColor::systemGrayColor(),
                 }
             };
-            iv.badge_slot.addSubview(&ui::icon_badge(mtm, badge_sym, 44.0, &tint));
+            let badge = ui::device_stage_badge(mtm, &sel_name, has_sel, 48.0, Some(&tint));
+            iv.badge_slot.addSubview(&badge);
+            let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                &objc2_foundation::NSArray::from_retained_slice(&[
+                    badge.centerXAnchor().constraintEqualToAnchor(&iv.badge_slot.centerXAnchor()),
+                    badge.centerYAnchor().constraintEqualToAnchor(&iv.badge_slot.centerYAnchor()),
+                ]),
+            );
         }
 
         if *iv.last_bars_rssi.borrow() != model.smoothed_rssi {
@@ -371,12 +412,18 @@ impl StatusMenuController {
         iv.dist_label.setStringValue(&NSString::from_str(
             if model.smoothed_rssi.is_some() { "估算距离" } else { "等待测距" },
         ));
-        iv.event_label
-            .setStringValue(&NSString::from_str(&format!("最近事件：{}", model.last_event)));
+        iv.event_label.setStringValue(&NSString::from_str(&model.last_event));
         iv.pause_btn.setTitle(&NSString::from_str(if model.is_paused {
             "恢复监测"
         } else {
             "暂停监测"
         }));
+        if let Some(img) = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(if model.is_paused { "play.fill" } else { "pause.fill" }),
+            None,
+        ) {
+            img.setTemplate(true);
+            iv.pause_btn.setImage(Some(&img));
+        }
     }
 }

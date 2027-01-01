@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <g transform="translate(-32 32) rotate(-45 512 512)">
+    <!-- Circular bow with inner circular hole (bow centered at 340,512, r=154 outer / 64 inner) -->
+    <!-- Key shaft & rounded architectural bit teeth pointing upper-right after -45 deg rotation -->
+    <path fill="#FFFFFF" fill-rule="evenodd" d="
+      M 186 512
+      a 154 154 0 1 0 308 0
+      a 154 154 0 1 0 -308 0 Z
+      M 276 512
+      a 64 64 0 1 1 128 0
+      a 64 64 0 1 1 -128 0 Z
+    "/>
+    <path fill="#FFFFFF" d="
+      M 466 462
+      L 732 462
+      A 36 36 0 0 1 768 498
+      L 768 526
+      A 36 36 0 0 1 732 562
+      L 728 562
+      L 728 630
+      A 24 24 0 0 1 704 654
+      L 682 654
+      A 24 24 0 0 1 658 630
+      L 658 562
+      L 626 562
+      L 626 606
+      A 22 22 0 0 1 604 628
+      L 584 628
+      A 22 22 0 0 1 562 606
+      L 562 562
+      L 466 562 Z
+    "/>
+  </g>
+</svg>

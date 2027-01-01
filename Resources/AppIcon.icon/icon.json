@@ -1,0 +1,86 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "display-p3:0.24000,0.68000,1.00000,1.00000",
+      "display-p3:0.03900,0.34500,0.92500,1.00000"
+    ]
+  },
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.24000,0.68000,1.00000,1.00000",
+          "display-p3:0.03900,0.34500,0.92500,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.05500,0.23500,0.56000,1.00000",
+          "display-p3:0.02000,0.09000,0.25000,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Proximity Waves",
+      "layers": [
+        {
+          "name": "Waves",
+          "image-name": "waves.svg",
+          "glass": true,
+          "opacity": 0.82,
+          "position": {
+            "scale": 0.96,
+            "translation-in-points": [
+              -10,
+              18
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.35
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.55
+      }
+    },
+    {
+      "name": "Key Glyph",
+      "layers": [
+        {
+          "name": "Key",
+          "image-name": "key.svg",
+          "glass": true,
+          "opacity": 1.0,
+          "position": {
+            "scale": 0.96,
+            "translation-in-points": [
+              -10,
+              18
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.35
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

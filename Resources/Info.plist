@@ -8,6 +8,10 @@
 	<string>NearKey</string>
 	<key>CFBundleExecutable</key>
 	<string>NearKey</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.steve.nearkey</string>
 	<key>CFBundleInfoDictionaryVersion</key>
