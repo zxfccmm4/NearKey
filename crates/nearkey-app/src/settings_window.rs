@@ -796,7 +796,7 @@ define_class!(
 
         #[unsafe(method(copyAboutVersion:))]
         fn copy_about_version(&self, _sender: Option<&AnyObject>) {
-            copy_text_to_clipboard(&format!("NearKey {} (1)", crate::updater::CURRENT_VERSION));
+            copy_text_to_clipboard(&format!("NearKey {} (2)", crate::updater::CURRENT_VERSION));
         }
 
         #[unsafe(method(checkUpdates:))]

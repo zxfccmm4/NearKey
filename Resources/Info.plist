@@ -21,9 +21,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
@@ -35,6 +35,6 @@
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>NearKey 使用蓝牙低功耗信号强度判断你的 iPhone / Apple Watch 是否在附近。</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>NearKey 0.1.0 — a local BLE proximity lock/unlock utility</string>
+	<string>NearKey 0.2.0 — a local BLE proximity lock/unlock utility</string>
 </dict>
 </plist>
