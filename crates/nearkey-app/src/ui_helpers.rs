@@ -647,9 +647,20 @@ pub fn form_row(
     row
 }
 
-/// Simple visual RSSI signal bar (4 rounded bars).
-pub fn signal_bars(mtm: MainThreadMarker, rssi: i32) -> Retained<NSStackView> {
-    let level = if rssi >= -55 {
+pub fn set_text_if_changed(lbl: &NSTextField, text: &str) {
+    if lbl.stringValue().to_string() != text {
+        lbl.setStringValue(&NSString::from_str(text));
+    }
+}
+
+pub fn set_button_title_if_changed(btn: &NSButton, title: &str) {
+    if btn.title().to_string() != title {
+        btn.setTitle(&NSString::from_str(title));
+    }
+}
+
+pub fn signal_level(rssi: i32) -> i32 {
+    if rssi >= -55 {
         4
     } else if rssi >= -65 {
         3
@@ -659,9 +670,14 @@ pub fn signal_bars(mtm: MainThreadMarker, rssi: i32) -> Retained<NSStackView> {
         1
     } else {
         0
-    };
+    }
+}
+
+/// Simple visual RSSI signal bar (4 rounded bars), reusable via `update_signal_bars`.
+pub fn reusable_signal_bars(mtm: MainThreadMarker) -> (Retained<NSStackView>, [Retained<NSView>; 4]) {
     let stack = hstack(mtm, 2.0);
     stack.setAlignment(NSLayoutAttribute::Bottom);
+    let mut bars_vec = Vec::with_capacity(4);
     for i in 1..=4 {
         let bar = NSView::new(mtm);
         bar.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -669,18 +685,6 @@ pub fn signal_bars(mtm: MainThreadMarker, rssi: i32) -> Retained<NSStackView> {
         if let Some(layer) = bar.layer() {
             unsafe {
                 let _: () = msg_send![&*layer, setCornerRadius: 1.2_f64];
-                let color = if i <= level {
-                    if level >= 3 {
-                        NSColor::systemGreenColor()
-                    } else if level == 2 {
-                        NSColor::systemOrangeColor()
-                    } else {
-                        NSColor::systemRedColor()
-                    }
-                } else {
-                    with_alpha(&NSColor::tertiaryLabelColor(), 0.35)
-                };
-                layer.setBackgroundColor(Some(&color.CGColor()));
             }
         }
         let h = 4.0 + (i as f64) * 3.0;
@@ -691,7 +695,39 @@ pub fn signal_bars(mtm: MainThreadMarker, rssi: i32) -> Retained<NSStackView> {
             ]),
         );
         stack.addArrangedSubview(&bar);
+        bars_vec.push(bar);
     }
+    let bars: [Retained<NSView>; 4] = bars_vec.try_into().expect("4 bars");
+    update_signal_bars(&bars, None);
+    (stack, bars)
+}
+
+pub fn update_signal_bars(bars: &[Retained<NSView>; 4], rssi: Option<i32>) {
+    let level = rssi.map(signal_level).unwrap_or(0);
+    for (idx, bar) in bars.iter().enumerate() {
+        let i = (idx + 1) as i32;
+        if let Some(layer) = bar.layer() {
+            let color = if i <= level {
+                if level >= 3 {
+                    NSColor::systemGreenColor()
+                } else if level == 2 {
+                    NSColor::systemOrangeColor()
+                } else {
+                    NSColor::systemRedColor()
+                }
+            } else {
+                with_alpha(&NSColor::tertiaryLabelColor(), 0.35)
+            };
+            layer.setBackgroundColor(Some(&color.CGColor()));
+        }
+    }
+}
+
+/// Simple visual RSSI signal bar (4 rounded bars).
+#[allow(dead_code)]
+pub fn signal_bars(mtm: MainThreadMarker, rssi: i32) -> Retained<NSStackView> {
+    let (stack, bars) = reusable_signal_bars(mtm);
+    update_signal_bars(&bars, Some(rssi));
     stack
 }
 
@@ -1247,13 +1283,7 @@ fn pad_preset_button(btn: &NSButton) {
     ));
 }
 
-/// Wraps a device row in a rounded selectable pill highlight (used in onboarding & settings).
-pub fn selectable_row_container(
-    mtm: MainThreadMarker,
-    content: &NSView,
-    selected: bool,
-) -> Retained<NSView> {
-    let wrap = inset_box(mtm, content, 8.0, 12.0, 8.0, 12.0);
+pub fn set_row_selected(wrap: &NSView, selected: bool) {
     wrap.setWantsLayer(true);
     if let Some(layer) = wrap.layer() {
         unsafe {
@@ -1266,6 +1296,16 @@ pub fn selectable_row_container(
             layer.setBackgroundColor(None);
         }
     }
+}
+
+/// Wraps a device row in a rounded selectable pill highlight (used in onboarding & settings).
+pub fn selectable_row_container(
+    mtm: MainThreadMarker,
+    content: &NSView,
+    selected: bool,
+) -> Retained<NSView> {
+    let wrap = inset_box(mtm, content, 8.0, 12.0, 8.0, 12.0);
+    set_row_selected(&wrap, selected);
     wrap
 }
 

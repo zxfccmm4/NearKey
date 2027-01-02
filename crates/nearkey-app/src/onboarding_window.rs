@@ -399,6 +399,10 @@ impl OnboardingWindow {
         self.window.close();
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.window.isVisible()
+    }
+
     pub fn refresh(&self, mtm: MainThreadMarker, model: &AppModel) {
         let cur = self.target.ivars().step.get();
         for (idx, (dot, w_constraint)) in self.step_dots.iter().enumerate() {
@@ -478,6 +482,9 @@ impl OnboardingWindow {
             nearkey_core::DistanceEstimate::describe(cfg.lock_rssi)
         )));
 
+        if cur != 2 {
+            return;
+        }
         let named: Vec<_> = model
             .discovered
             .iter()

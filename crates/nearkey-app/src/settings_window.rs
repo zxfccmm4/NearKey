@@ -286,6 +286,187 @@ fn build_log_event_row(mtm: MainThreadMarker, ev: &crate::log::ParsedLogEvent) -
     wrap
 }
 
+struct DeviceRowWidgets {
+    badge_slot: Retained<NSView>,
+    name_label: Retained<NSTextField>,
+    kind_label: Retained<NSTextField>,
+    bars: [Retained<NSView>; 4],
+    dist_label: Retained<NSTextField>,
+    action_btn: Retained<NSButton>,
+    row_wrap: Retained<NSView>,
+    last_badge_key: (String, bool, bool),
+    last_selected: bool,
+    last_bar_level: i32,
+}
+
+fn build_device_row(
+    mtm: MainThreadMarker,
+    target: &NKSettingsTarget,
+    idx: usize,
+    dev: &crate::settings::DiscoveredDevice,
+    is_selected: bool,
+) -> DeviceRowWidgets {
+    let row = ui::hstack(mtm, 12.0);
+    let badge_slot = NSView::new(mtm);
+    badge_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
+    let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+        &objc2_foundation::NSArray::from_retained_slice(&[
+            ui::eq_const(&badge_slot.widthAnchor(), 40.0),
+            ui::eq_const(&badge_slot.heightAnchor(), 40.0),
+        ]),
+    );
+    let dev_tint = if is_selected {
+        Some(NSColor::controlAccentColor())
+    } else {
+        None
+    };
+    let badge = ui::device_stage_badge(mtm, &dev.name, dev.is_named, 40.0, dev_tint.as_deref());
+    badge_slot.addSubview(&badge);
+    let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+        &objc2_foundation::NSArray::from_retained_slice(&[
+            badge.centerXAnchor().constraintEqualToAnchor(&badge_slot.centerXAnchor()),
+            badge.centerYAnchor().constraintEqualToAnchor(&badge_slot.centerYAnchor()),
+        ]),
+    );
+    row.addArrangedSubview(&badge_slot);
+
+    let name_text = if dev.is_named {
+        dev.name.clone()
+    } else {
+        format!("未命名 ({})", &dev.id[..8.min(dev.id.len())])
+    };
+    let name_col = ui::vstack(mtm, 1.0);
+    let name_label = if is_selected {
+        ui::body_semibold(mtm, &name_text)
+    } else {
+        ui::body_label(mtm, &name_text)
+    };
+    let kind_text = if is_selected {
+        "正在感应"
+    } else if dev.is_named {
+        "点击切换监测设备"
+    } else {
+        "未知 BLE 广播设备"
+    };
+    let kind_label = ui::caption_label(mtm, kind_text);
+    name_col.addArrangedSubview(&name_label);
+    name_col.addArrangedSubview(&kind_label);
+    row.addArrangedSubview(&name_col);
+    row.addArrangedSubview(&ui::spacer(mtm));
+
+    let (bars_view, bars) = ui::reusable_signal_bars(mtm);
+    ui::update_signal_bars(&bars, Some(dev.rssi));
+    row.addArrangedSubview(&bars_view);
+    let dist_label = ui::rssi_badge(mtm, &DistanceEstimate::describe(dev.rssi));
+    row.addArrangedSubview(&dist_label);
+
+    let action_btn = ui::capsule_asset_button(
+        mtm,
+        if is_selected { "已选择 ✓" } else { "选择" },
+        None,
+        Some(target),
+        sel!(selectDeviceByTag:),
+    );
+    action_btn.setTag(idx as isize);
+    action_btn.setEnabled(!is_selected);
+    row.addArrangedSubview(&action_btn);
+    let row_wrap = ui::selectable_row_container(mtm, &row, is_selected);
+
+    DeviceRowWidgets {
+        badge_slot,
+        name_label,
+        kind_label,
+        bars,
+        dist_label,
+        action_btn,
+        row_wrap,
+        last_badge_key: (
+            ui::device_asset_path(&dev.name, dev.is_named).to_string(),
+            dev.is_named,
+            is_selected,
+        ),
+        last_selected: is_selected,
+        last_bar_level: ui::signal_level(dev.rssi),
+    }
+}
+
+fn update_device_row_in_place(
+    mtm: MainThreadMarker,
+    row: &mut DeviceRowWidgets,
+    idx: usize,
+    dev: &crate::settings::DiscoveredDevice,
+    is_selected: bool,
+) {
+    let badge_key = (
+        ui::device_asset_path(&dev.name, dev.is_named).to_string(),
+        dev.is_named,
+        is_selected,
+    );
+    if row.last_badge_key != badge_key {
+        row.last_badge_key = badge_key;
+        let subs = row.badge_slot.subviews();
+        for i in (0..subs.count()).rev() {
+            subs.objectAtIndex(i).removeFromSuperview();
+        }
+        let dev_tint = if is_selected {
+            Some(NSColor::controlAccentColor())
+        } else {
+            None
+        };
+        let badge = ui::device_stage_badge(mtm, &dev.name, dev.is_named, 40.0, dev_tint.as_deref());
+        row.badge_slot.addSubview(&badge);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                badge.centerXAnchor().constraintEqualToAnchor(&row.badge_slot.centerXAnchor()),
+                badge.centerYAnchor().constraintEqualToAnchor(&row.badge_slot.centerYAnchor()),
+            ]),
+        );
+    }
+
+    let name_text = if dev.is_named {
+        dev.name.clone()
+    } else {
+        format!("未命名 ({})", &dev.id[..8.min(dev.id.len())])
+    };
+    ui::set_text_if_changed(&row.name_label, &name_text);
+
+    let kind_text = if is_selected {
+        "正在感应"
+    } else if dev.is_named {
+        "点击切换监测设备"
+    } else {
+        "未知 BLE 广播设备"
+    };
+    ui::set_text_if_changed(&row.kind_label, kind_text);
+
+    let bar_level = ui::signal_level(dev.rssi);
+    if row.last_bar_level != bar_level {
+        row.last_bar_level = bar_level;
+        ui::update_signal_bars(&row.bars, Some(dev.rssi));
+    }
+
+    ui::set_text_if_changed(&row.dist_label, &DistanceEstimate::describe(dev.rssi));
+
+    if row.action_btn.tag() != idx as isize {
+        row.action_btn.setTag(idx as isize);
+    }
+    if row.last_selected != is_selected {
+        row.last_selected = is_selected;
+        let font = if is_selected {
+            ui::semibold_font(13.0)
+        } else {
+            ui::system_font(13.0)
+        };
+        row.name_label.setFont(Some(&font));
+        ui::set_button_title_if_changed(
+            &row.action_btn,
+            if is_selected { "已选择 ✓" } else { "选择" },
+        );
+        row.action_btn.setEnabled(!is_selected);
+        ui::set_row_selected(&row.row_wrap, is_selected);
+    }
+}
+
 struct SettingsTargetIvars {
     password_field: RefCell<Option<Retained<NSSecureTextField>>>,
     selected_tab: Cell<usize>,
@@ -294,6 +475,7 @@ struct SettingsTargetIvars {
     log_filter_mode: Cell<usize>,
     /// Toggle between visual timeline (false) and raw text log view (true).
     log_raw_mode: Cell<bool>,
+    force_log_refresh: Cell<bool>,
     visible_device_ids: RefCell<Vec<String>>,
 }
 
@@ -566,6 +748,7 @@ define_class!(
 
         #[unsafe(method(refreshLogsView:))]
         fn refresh_logs_view(&self, _sender: Option<&AnyObject>) {
+            self.ivars().force_log_refresh.set(true);
             crate::unlock_controller::run_on_main_async(|| {
                 with_coordinator(|c| c.refresh_settings_only());
             });
@@ -591,6 +774,7 @@ define_class!(
         #[unsafe(method(clearLogs:))]
         fn clear_logs(&self, _sender: Option<&AnyObject>) {
             let _ = crate::log::clear_log_file();
+            self.ivars().force_log_refresh.set(true);
             crate::unlock_controller::run_on_main_async(|| {
                 with_coordinator(|c| c.refresh_settings_only());
             });
@@ -645,6 +829,7 @@ impl NKSettingsTarget {
             show_unnamed: Cell::new(false),
             log_filter_mode: Cell::new(0),
             log_raw_mode: Cell::new(false),
+            force_log_refresh: Cell::new(true),
             visible_device_ids: RefCell::new(Vec::new()),
         });
         unsafe { msg_send![super(this), init] }
@@ -663,7 +848,7 @@ pub struct SettingsWindow {
     side_bt_label: Retained<NSTextField>,
     // Page 0: 概览
     hero_badge_slot: Retained<NSView>,
-    hero_bars_slot: Retained<NSView>,
+    hero_bars: [Retained<NSView>; 4],
     hero_presence_label: Retained<NSTextField>,
     hero_chip_wrap: Retained<NSView>,
     hero_chip_label: Retained<NSTextField>,
@@ -730,13 +915,18 @@ pub struct SettingsWindow {
     log_text_label: Retained<NSTextField>,
     log_meta_label: Retained<NSTextField>,
     // Diff keys
+    last_active_tab: Cell<Option<usize>>,
     last_hero_key: RefCell<(Presence, bool, String, bool)>,
-    last_hero_bars: RefCell<Option<i32>>,
+    last_hero_bar_level: Cell<i32>,
     last_side_bt_ok: RefCell<Option<(i64, bool)>>,
     last_perm_icons: RefCell<(Option<bool>, Option<bool>, Option<bool>, Option<bool>)>,
-    last_zone_key: RefCell<(i32, i32, Option<i32>)>,
+    last_overview_zone_key: RefCell<(i32, i32, Option<i32>)>,
+    last_distance_zone_key: RefCell<(i32, i32, Option<i32>)>,
+    last_overview_presets: RefCell<Option<[bool; 3]>>,
+    last_rule_presets: RefCell<Option<[bool; 3]>>,
+    device_rows: RefCell<Vec<DeviceRowWidgets>>,
     last_device_signature: RefCell<String>,
-    last_log_tick: Cell<u64>,
+    last_log_refresh_at: RefCell<Option<std::time::Instant>>,
     last_log_filter: Cell<usize>,
     last_log_raw_mode: Cell<bool>,
     last_log_signature: RefCell<String>,
@@ -942,7 +1132,10 @@ impl SettingsWindow {
 
         let scroll = NSScrollView::new(mtm);
         scroll.setHasVerticalScroller(true);
-        scroll.setDrawsBackground(false);
+        let scroll_bg: Retained<NSColor> =
+            unsafe { msg_send![objc2::class!(NSColor), underPageBackgroundColor] };
+        scroll.setDrawsBackground(true);
+        scroll.setBackgroundColor(&scroll_bg);
         scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
 
         let flipped_doc = ui::NKFlippedView::new(mtm);
@@ -1013,8 +1206,9 @@ impl SettingsWindow {
         );
         rssi_col.addArrangedSubview(&hero_rssi_label);
 
-        let hero_bars_slot = NSView::new(mtm);
-        hero_bars_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let (hero_bars_view, hero_bars) = ui::reusable_signal_bars(mtm);
+        let hero_bars_slot: Retained<NSView> =
+            unsafe { Retained::cast_unchecked::<NSView>(hero_bars_view) };
         let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
             &objc2_foundation::NSArray::from_retained_slice(&[
                 ui::eq_const(&hero_bars_slot.widthAnchor(), 20.0),
@@ -2002,7 +2196,7 @@ impl SettingsWindow {
             side_bt_dot_slot,
             side_bt_label,
             hero_badge_slot,
-            hero_bars_slot,
+            hero_bars,
             hero_presence_label,
             hero_chip_wrap,
             hero_chip_label,
@@ -2063,13 +2257,18 @@ impl SettingsWindow {
             log_raw_card,
             log_text_label,
             log_meta_label,
+            last_active_tab: Cell::new(None),
             last_hero_key: RefCell::new((Presence::Unknown, false, String::new(), false)),
-            last_hero_bars: RefCell::new(None),
+            last_hero_bar_level: Cell::new(-1),
             last_side_bt_ok: RefCell::new(None),
             last_perm_icons: RefCell::new((None, None, None, None)),
-            last_zone_key: RefCell::new((i32::MIN, i32::MIN, None)),
+            last_overview_zone_key: RefCell::new((i32::MIN, i32::MIN, None)),
+            last_distance_zone_key: RefCell::new((i32::MIN, i32::MIN, None)),
+            last_overview_presets: RefCell::new(None),
+            last_rule_presets: RefCell::new(None),
+            device_rows: RefCell::new(Vec::new()),
             last_device_signature: RefCell::new(String::new()),
-            last_log_tick: Cell::new(0),
+            last_log_refresh_at: RefCell::new(None),
             last_log_filter: Cell::new(0),
             last_log_raw_mode: Cell::new(false),
             last_log_signature: RefCell::new(String::new()),
@@ -2080,50 +2279,57 @@ impl SettingsWindow {
         self.window.makeKeyAndOrderFront(None);
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.window.isVisible()
+    }
+
     pub fn refresh(&self, mtm: MainThreadMarker, model: &AppModel) {
         let active = self.target.ivars().selected_tab.get().min(NAV_ITEMS.len() - 1);
-        for (idx, (row, btn)) in self.nav_rows.iter().enumerate() {
-            let selected = idx == active;
-            if let Some(layer) = row.layer() {
-                if selected {
-                    let bg = ui::with_alpha(&NSColor::labelColor(), 0.10);
-                    let border = ui::with_alpha(&NSColor::labelColor(), 0.08);
-                    layer.setBackgroundColor(Some(&bg.CGColor()));
-                    layer.setBorderColor(Some(&border.CGColor()));
-                    unsafe {
-                        let _: () = msg_send![&*layer, setBorderWidth: 0.5_f64];
-                    }
-                } else {
-                    layer.setBackgroundColor(None);
-                    layer.setBorderColor(None);
-                    unsafe {
-                        let _: () = msg_send![&*layer, setBorderWidth: 0.0_f64];
+        let tab_changed = self.last_active_tab.get() != Some(active);
+        if tab_changed {
+            self.last_active_tab.set(Some(active));
+            for (idx, (row, btn)) in self.nav_rows.iter().enumerate() {
+                let selected = idx == active;
+                if let Some(layer) = row.layer() {
+                    if selected {
+                        let bg = ui::with_alpha(&NSColor::labelColor(), 0.10);
+                        let border = ui::with_alpha(&NSColor::labelColor(), 0.08);
+                        layer.setBackgroundColor(Some(&bg.CGColor()));
+                        layer.setBorderColor(Some(&border.CGColor()));
+                        unsafe {
+                            let _: () = msg_send![&*layer, setBorderWidth: 0.5_f64];
+                        }
+                    } else {
+                        layer.setBackgroundColor(None);
+                        layer.setBorderColor(None);
+                        unsafe {
+                            let _: () = msg_send![&*layer, setBorderWidth: 0.0_f64];
+                        }
                     }
                 }
+                let font = if selected {
+                    ui::semibold_font(13.0)
+                } else {
+                    ui::system_font(13.0)
+                };
+                btn.setFont(Some(&font));
+                let text_tint = if selected {
+                    NSColor::labelColor()
+                } else {
+                    NSColor::secondaryLabelColor()
+                };
+                unsafe {
+                    let _: () = msg_send![&**btn, setContentTintColor: &*text_tint];
+                }
             }
-            let font = if selected {
-                ui::semibold_font(13.0)
-            } else {
-                ui::system_font(13.0)
-            };
-            btn.setFont(Some(&font));
-            let text_tint = if selected {
-                NSColor::labelColor()
-            } else {
-                NSColor::secondaryLabelColor()
-            };
-            unsafe {
-                let _: () = msg_send![&**btn, setContentTintColor: &*text_tint];
+            for (idx, pv) in self.page_views.iter().enumerate() {
+                pv.setHidden(idx != active);
             }
+            ui::set_text_if_changed(&self.page_title_label, NAV_ITEMS[active].title);
         }
-        for (idx, pv) in self.page_views.iter().enumerate() {
-            pv.setHidden(idx != active);
-        }
-        self.page_title_label
-            .setStringValue(&NSString::from_str(NAV_ITEMS[active].title));
 
         let set_text = |lbl: &NSTextField, text: &str| {
-            lbl.setStringValue(&NSString::from_str(text));
+            ui::set_text_if_changed(lbl, text);
         };
 
         // Header floating glass event pill & sidebar footer Bluetooth status
@@ -2170,514 +2376,556 @@ impl SettingsWindow {
         };
         set_text(&self.side_bt_label, &side_bt_text);
 
-        // Hero real hardware device stage badge + status chip
-        let selected_name = model.selected_device_name().to_string();
-        let has_selected = model.settings.selected_device_id.is_some();
-        let hero_key = (model.presence, model.is_paused, selected_name.clone(), has_selected);
-        if *self.last_hero_key.borrow() != hero_key {
-            *self.last_hero_key.borrow_mut() = hero_key;
-            let subs = self.hero_badge_slot.subviews();
-            for i in (0..subs.count()).rev() {
-                subs.objectAtIndex(i).removeFromSuperview();
+        let cfg = &model.settings.proximity;
+        let preset_flags: [bool; 3] = [
+            cfg.unlock_rssi == DistancePreset::ALL[0].unlock_rssi()
+                && cfg.lock_rssi == DistancePreset::ALL[0].lock_rssi(),
+            cfg.unlock_rssi == DistancePreset::ALL[1].unlock_rssi()
+                && cfg.lock_rssi == DistancePreset::ALL[1].lock_rssi(),
+            cfg.unlock_rssi == DistancePreset::ALL[2].unlock_rssi()
+                && cfg.lock_rssi == DistancePreset::ALL[2].lock_rssi(),
+        ];
+
+        // ===== Page 0: 概览 (only update when active) =====
+        if active == 0 {
+            let selected_name = model.selected_device_name().to_string();
+            let has_selected = model.settings.selected_device_id.is_some();
+            let hero_key = (model.presence, model.is_paused, selected_name.clone(), has_selected);
+            if *self.last_hero_key.borrow() != hero_key {
+                *self.last_hero_key.borrow_mut() = hero_key;
+                let subs = self.hero_badge_slot.subviews();
+                for i in (0..subs.count()).rev() {
+                    subs.objectAtIndex(i).removeFromSuperview();
+                }
+                let (tint, chip_text) = if model.is_paused {
+                    (NSColor::systemOrangeColor(), "已暂停")
+                } else {
+                    match model.presence {
+                        Presence::Near => (NSColor::systemGreenColor(), "监测中"),
+                        Presence::Away => (NSColor::systemRedColor(), "已离开"),
+                        Presence::Unknown => (NSColor::systemGrayColor(), "等待中"),
+                    }
+                };
+                let badge = ui::device_stage_badge(
+                    mtm,
+                    &selected_name,
+                    has_selected,
+                    74.0,
+                    Some(&tint),
+                );
+                self.hero_badge_slot.addSubview(&badge);
+                let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                    &objc2_foundation::NSArray::from_retained_slice(&[
+                        badge.centerXAnchor().constraintEqualToAnchor(&self.hero_badge_slot.centerXAnchor()),
+                        badge.centerYAnchor().constraintEqualToAnchor(&self.hero_badge_slot.centerYAnchor()),
+                    ]),
+                );
+                ui::style_status_chip(&self.hero_chip_wrap, &self.hero_chip_label, chip_text, &tint);
             }
-            let (tint, chip_text) = if model.is_paused {
-                (NSColor::systemOrangeColor(), "已暂停")
+
+            let hero_bar_level = model.smoothed_rssi.map(ui::signal_level).unwrap_or(-1);
+            if self.last_hero_bar_level.get() != hero_bar_level {
+                self.last_hero_bar_level.set(hero_bar_level);
+                ui::update_signal_bars(&self.hero_bars, model.smoothed_rssi);
+            }
+
+            let status_title = if model.is_paused {
+                "已暂停监测"
             } else {
                 match model.presence {
-                    Presence::Near => (NSColor::systemGreenColor(), "监测中"),
-                    Presence::Away => (NSColor::systemRedColor(), "已离开"),
-                    Presence::Unknown => (NSColor::systemGrayColor(), "等待中"),
+                    Presence::Near => "在桌前",
+                    Presence::Away => "已离开",
+                    Presence::Unknown => "等待信号",
                 }
             };
-            let badge = ui::device_stage_badge(
-                mtm,
-                &selected_name,
-                has_selected,
-                74.0,
-                Some(&tint),
+            set_text(&self.hero_presence_label, status_title);
+            set_text(
+                &self.hero_device_label,
+                &format!("{} · {}", model.selected_device_name(), model.monitor_state_text),
             );
-            self.hero_badge_slot.addSubview(&badge);
-            let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
-                &objc2_foundation::NSArray::from_retained_slice(&[
-                    badge.centerXAnchor().constraintEqualToAnchor(&self.hero_badge_slot.centerXAnchor()),
-                    badge.centerYAnchor().constraintEqualToAnchor(&self.hero_badge_slot.centerYAnchor()),
-                ]),
+            let dist_text = model
+                .smoothed_rssi
+                .map(DistanceEstimate::describe)
+                .unwrap_or_else(|| "—".into());
+            set_text(&self.hero_rssi_label, &dist_text);
+            let sig_desc = match model.smoothed_rssi {
+                Some(r) if r >= -55 => "估算距离 · 信号极强",
+                Some(r) if r >= -65 => "估算距离 · 信号良好",
+                Some(r) if r >= -75 => "估算距离 · 信号一般",
+                Some(_) => "估算距离 · 信号较弱",
+                None => "等待设备广播信号",
+            };
+            set_text(&self.hero_dist_label, sig_desc);
+            let can_cal = model.smoothed_rssi.is_some();
+            if self.overview_cal_btn.isEnabled() != can_cal {
+                self.overview_cal_btn.setEnabled(can_cal);
+            }
+
+            set_text(
+                &self.overview_zone_summary,
+                &format!(
+                    "靠近 {} 解锁 · 远离 {} 锁定",
+                    DistanceEstimate::describe(cfg.unlock_rssi),
+                    DistanceEstimate::describe(cfg.lock_rssi),
+                ),
             );
-            ui::style_status_chip(&self.hero_chip_wrap, &self.hero_chip_label, chip_text, &tint);
-        }
-
-        if *self.last_hero_bars.borrow() != model.smoothed_rssi {
-            *self.last_hero_bars.borrow_mut() = model.smoothed_rssi;
-            let subs = self.hero_bars_slot.subviews();
-            for i in (0..subs.count()).rev() {
-                subs.objectAtIndex(i).removeFromSuperview();
-            }
-            if let Some(r) = model.smoothed_rssi {
-                self.hero_bars_slot.addSubview(&ui::signal_bars(mtm, r));
-            }
-        }
-
-        let status_title = if model.is_paused {
-            "已暂停监测"
-        } else {
-            match model.presence {
-                Presence::Near => "在桌前",
-                Presence::Away => "已离开",
-                Presence::Unknown => "等待信号",
-            }
-        };
-        set_text(&self.hero_presence_label, status_title);
-        set_text(
-            &self.hero_device_label,
-            &format!("{} · {}", model.selected_device_name(), model.monitor_state_text),
-        );
-        let dist_text = model
-            .smoothed_rssi
-            .map(DistanceEstimate::describe)
-            .unwrap_or_else(|| "—".into());
-        set_text(&self.hero_rssi_label, &dist_text);
-        let sig_desc = match model.smoothed_rssi {
-            Some(r) if r >= -55 => "估算距离 · 信号极强",
-            Some(r) if r >= -65 => "估算距离 · 信号良好",
-            Some(r) if r >= -75 => "估算距离 · 信号一般",
-            Some(_) => "估算距离 · 信号较弱",
-            None => "等待设备广播信号",
-        };
-        set_text(&self.hero_dist_label, sig_desc);
-        self.overview_cal_btn.setEnabled(model.smoothed_rssi.is_some());
-
-        self.login_item_switch
-            .setState(if model.launch_at_login { 1 } else { 0 });
-        let login_hint = if model.launch_at_login_status_text == "未启用"
-            || model.launch_at_login_status_text == "已启用"
-        {
-            ""
-        } else {
-            model.launch_at_login_status_text.as_str()
-        };
-        set_text(&self.login_item_status, login_hint);
-        self.wake_switch
-            .setState(if model.settings.wake_on_proximity { 1 } else { 0 });
-        let au_sub_text = if model.settings.auto_unlock_enabled {
-            if model.has_password {
-                "钥匙串已保存密码 · 仅离开后再靠近触发"
-            } else {
-                "已开启，但钥匙串尚未保存登录密码"
-            }
-        } else if model.has_password {
-            "默认关闭以保障安全 · 点击前往开启"
-        } else {
-            "钥匙串未保存密码 · 默认关闭以保障安全"
-        };
-        set_text(&self.auto_unlock_sub, au_sub_text);
-        self.auto_unlock_link_btn.setTitle(&NSString::from_str(
-            if model.settings.auto_unlock_enabled {
-                "已开启 ›"
-            } else {
-                "已关闭 ›"
-            },
-        ));
-
-        // Devices page
-        self.clear_device_btn
-            .setHidden(model.settings.selected_device_id.is_none());
-        let unnamed_count = model.discovered.iter().filter(|d| !d.is_named).count();
-        let show_unnamed = self.target.ivars().show_unnamed.get();
-        let toggle_title = if show_unnamed {
-            "隐藏未命名设备".to_string()
-        } else if unnamed_count > 0 {
-            format!("显示未命名 ({unnamed_count})")
-        } else {
-            "显示未命名".to_string()
-        };
-        self.toggle_unnamed_btn
-            .setTitle(&NSString::from_str(&toggle_title));
-
-        let filtered: Vec<_> = model
-            .discovered
-            .iter()
-            .filter(|d| {
-                show_unnamed
-                    || d.is_named
-                    || model.settings.selected_device_id.as_deref() == Some(d.id.as_str())
-            })
-            .take(16)
-            .cloned()
-            .collect();
-
-        let sig = format!(
-            "{}:{}:{}",
-            show_unnamed,
-            model.settings.selected_device_id.as_deref().unwrap_or(""),
-            filtered
-                .iter()
-                .map(|d| format!("{}:{}:{}", d.id, d.name, d.rssi))
-                .collect::<Vec<_>>()
-                .join("|")
-        );
-        if *self.last_device_signature.borrow() != sig {
-            *self.last_device_signature.borrow_mut() = sig;
-            *self.target.ivars().visible_device_ids.borrow_mut() =
-                filtered.iter().map(|d| d.id.clone()).collect();
-
-            let views = self.device_list_card.arrangedSubviews();
-            for i in (0..views.count()).rev() {
-                let v = views.objectAtIndex(i);
-                self.device_list_card.removeArrangedSubview(&v);
-                v.removeFromSuperview();
-            }
-
-            if filtered.is_empty() {
-                let empty = ui::caption_label(
-                    mtm,
-                    if model.discovered.is_empty() {
-                        "正在扫描附近 BLE 设备，请确认蓝牙已开启…"
-                    } else {
-                        "暂未发现有名称的设备，可点击右上角「显示未命名」查看。"
-                    },
-                );
-                ui::add_card_row(mtm, &self.device_list_card, false, &empty);
-            } else {
-                for (idx, dev) in filtered.iter().enumerate() {
-                    if idx > 0 {
-                        let sep_wrap = NSView::new(mtm);
-                        sep_wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
-                        let sep = ui::separator(mtm);
-                        sep_wrap.addSubview(&sep);
-                        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
-                            &objc2_foundation::NSArray::from_retained_slice(&[
-                                sep.topAnchor().constraintEqualToAnchor(&sep_wrap.topAnchor()),
-                                sep.bottomAnchor().constraintEqualToAnchor(&sep_wrap.bottomAnchor()),
-                                ui::eq_anchor_const(&sep.leadingAnchor(), &sep_wrap.leadingAnchor(), 66.0),
-                                ui::eq_anchor_const(&sep.trailingAnchor(), &sep_wrap.trailingAnchor(), -14.0),
-                            ]),
-                        );
-                        self.device_list_card.addArrangedSubview(&sep_wrap);
-                        ui::pin_full_width(&sep_wrap, &self.device_list_card);
-                    }
-                    let is_selected =
-                        model.settings.selected_device_id.as_deref() == Some(dev.id.as_str());
-                    let row = ui::hstack(mtm, 12.0);
-                    let dev_tint = if is_selected {
-                        Some(NSColor::controlAccentColor())
-                    } else {
-                        None
-                    };
-                    row.addArrangedSubview(&ui::device_stage_badge(
-                        mtm,
-                        &dev.name,
-                        dev.is_named,
-                        40.0,
-                        dev_tint.as_deref(),
-                    ));
-                    let name_text = if dev.is_named {
-                        dev.name.clone()
-                    } else {
-                        format!("未命名 ({})", &dev.id[..8.min(dev.id.len())])
-                    };
-                    let name_col = ui::vstack(mtm, 1.0);
-                    let name_lbl = if is_selected {
-                        ui::body_semibold(mtm, &name_text)
-                    } else {
-                        ui::body_label(mtm, &name_text)
-                    };
-                    let kind_text = if is_selected {
-                        "正在感应"
-                    } else if dev.is_named {
-                        "点击切换监测设备"
-                    } else {
-                        "未知 BLE 广播设备"
-                    };
-                    name_col.addArrangedSubview(&name_lbl);
-                    name_col.addArrangedSubview(&ui::caption_label(mtm, kind_text));
-                    row.addArrangedSubview(&name_col);
-                    row.addArrangedSubview(&ui::spacer(mtm));
-                    row.addArrangedSubview(&ui::signal_bars(mtm, dev.rssi));
-                    row.addArrangedSubview(&ui::rssi_badge(mtm, &DistanceEstimate::describe(dev.rssi)));
-                    let btn = ui::capsule_asset_button(
-                        mtm,
-                        if is_selected { "已选择 ✓" } else { "选择" },
-                        None,
-                        Some(&self.target),
-                        sel!(selectDeviceByTag:),
-                    );
-                    btn.setTag(idx as isize);
-                    btn.setEnabled(!is_selected);
-                    row.addArrangedSubview(&btn);
-                    let row_wrap = ui::selectable_row_container(mtm, &row, is_selected);
-                    self.device_list_card.addArrangedSubview(&row_wrap);
-                    ui::pin_full_width(&row_wrap, &self.device_list_card);
+            if *self.last_overview_presets.borrow() != Some(preset_flags) {
+                *self.last_overview_presets.borrow_mut() = Some(preset_flags);
+                for (idx, btn) in self.overview_preset_buttons.iter().enumerate() {
+                    ui::style_preset_button(btn, preset_flags[idx]);
                 }
             }
-        }
-
-        // Distance & rules (update both Overview and Distance tab zone bars + preset highlights)
-        let cfg = &model.settings.proximity;
-        set_text(
-            &self.overview_zone_summary,
-            &format!(
-                "靠近 {} 解锁 · 远离 {} 锁定",
-                DistanceEstimate::describe(cfg.unlock_rssi),
-                DistanceEstimate::describe(cfg.lock_rssi),
-            ),
-        );
-        for (idx, btn) in self.overview_preset_buttons.iter().enumerate() {
-            let p = DistancePreset::ALL[idx];
-            let active = cfg.unlock_rssi == p.unlock_rssi() && cfg.lock_rssi == p.lock_rssi();
-            ui::style_preset_button(btn, active);
-        }
-        for (idx, btn) in self.rule_preset_buttons.iter().enumerate() {
-            let p = DistancePreset::ALL[idx];
-            let active = cfg.unlock_rssi == p.unlock_rssi() && cfg.lock_rssi == p.lock_rssi();
-            ui::style_preset_button(btn, active);
-        }
-
-        let zone_key = (cfg.lock_rssi, cfg.unlock_rssi, model.smoothed_rssi);
-        if *self.last_zone_key.borrow() != zone_key {
-            *self.last_zone_key.borrow_mut() = zone_key;
-            for slot in [&self.overview_zone_bar_slot, &self.zone_bar_slot] {
-                let subs = slot.subviews();
+            let zone_key = (cfg.lock_rssi, cfg.unlock_rssi, model.smoothed_rssi);
+            if *self.last_overview_zone_key.borrow() != zone_key {
+                *self.last_overview_zone_key.borrow_mut() = zone_key;
+                let subs = self.overview_zone_bar_slot.subviews();
                 for i in (0..subs.count()).rev() {
                     subs.objectAtIndex(i).removeFromSuperview();
                 }
                 let bar =
                     ui::threshold_zone_bar(mtm, cfg.lock_rssi, cfg.unlock_rssi, model.smoothed_rssi);
-                slot.addSubview(&bar);
+                self.overview_zone_bar_slot.addSubview(&bar);
                 let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
                     &objc2_foundation::NSArray::from_retained_slice(&[
-                        bar.topAnchor().constraintEqualToAnchor(&slot.topAnchor()),
-                        bar.bottomAnchor().constraintEqualToAnchor(&slot.bottomAnchor()),
-                        bar.leadingAnchor().constraintEqualToAnchor(&slot.leadingAnchor()),
-                        bar.trailingAnchor().constraintEqualToAnchor(&slot.trailingAnchor()),
+                        bar.topAnchor().constraintEqualToAnchor(&self.overview_zone_bar_slot.topAnchor()),
+                        bar.bottomAnchor().constraintEqualToAnchor(&self.overview_zone_bar_slot.bottomAnchor()),
+                        bar.leadingAnchor().constraintEqualToAnchor(&self.overview_zone_bar_slot.leadingAnchor()),
+                        bar.trailingAnchor().constraintEqualToAnchor(&self.overview_zone_bar_slot.trailingAnchor()),
                     ]),
                 );
             }
+
+            let login_state = if model.launch_at_login { 1 } else { 0 };
+            if self.login_item_switch.state() != login_state {
+                self.login_item_switch.setState(login_state);
+            }
+            let login_hint = if model.launch_at_login_status_text == "未启用"
+                || model.launch_at_login_status_text == "已启用"
+            {
+                ""
+            } else {
+                model.launch_at_login_status_text.as_str()
+            };
+            set_text(&self.login_item_status, login_hint);
+            let wake_state = if model.settings.wake_on_proximity { 1 } else { 0 };
+            if self.wake_switch.state() != wake_state {
+                self.wake_switch.setState(wake_state);
+            }
+            let au_sub_text = if model.settings.auto_unlock_enabled {
+                if model.has_password {
+                    "钥匙串已保存密码 · 仅离开后再靠近触发"
+                } else {
+                    "已开启，但钥匙串尚未保存登录密码"
+                }
+            } else if model.has_password {
+                "默认关闭以保障安全 · 点击前往开启"
+            } else {
+                "钥匙串未保存密码 · 默认关闭以保障安全"
+            };
+            set_text(&self.auto_unlock_sub, au_sub_text);
+            ui::set_button_title_if_changed(
+                &self.auto_unlock_link_btn,
+                if model.settings.auto_unlock_enabled {
+                    "已开启 ›"
+                } else {
+                    "已关闭 ›"
+                },
+            );
         }
 
-        set_text(
-            &self.unlock_threshold_label,
-            &format!(
-                "解锁距离：靠近至 {} 以内判定为在桌前",
-                DistanceEstimate::describe(cfg.unlock_rssi)
-            ),
-        );
-        self.unlock_slider.setIntValue(cfg.unlock_rssi);
-        set_text(
-            &self.lock_threshold_label,
-            &format!(
-                "锁定距离：远离至 {} 以外开始计时离开",
-                DistanceEstimate::describe(cfg.lock_rssi)
-            ),
-        );
-        self.lock_slider.setIntValue(cfg.lock_rssi);
-        set_text(&self.lock_delay_label, &format!("{} 秒", cfg.lock_delay as i64));
-        self.lock_delay_stepper.setDoubleValue(cfg.lock_delay);
-        set_text(&self.no_signal_label, &format!("{} 秒", cfg.no_signal_timeout as i64));
-        self.no_signal_stepper.setDoubleValue(cfg.no_signal_timeout);
-        set_text(&self.window_size_label, &format!("{} 个", cfg.smoothing_window));
-        self.window_size_stepper.setIntValue(cfg.smoothing_window as i32);
-        set_text(&self.min_samples_label, &format!("{} 个", cfg.minimum_unlock_samples));
-        self.min_samples_stepper.setMaxValue(cfg.smoothing_window as f64);
-        self.min_samples_stepper.setIntValue(cfg.minimum_unlock_samples as i32);
+        // ===== Page 1: 设备 (only update when active; reuse rows in-place!) =====
+        if active == 1 {
+            let hide_clear = model.settings.selected_device_id.is_none();
+            if self.clear_device_btn.isHidden() != hide_clear {
+                self.clear_device_btn.setHidden(hide_clear);
+            }
+            let unnamed_count = model.discovered.iter().filter(|d| !d.is_named).count();
+            let show_unnamed = self.target.ivars().show_unnamed.get();
+            let toggle_title = if show_unnamed {
+                "隐藏未命名设备".to_string()
+            } else if unnamed_count > 0 {
+                format!("显示未命名 ({unnamed_count})")
+            } else {
+                "显示未命名".to_string()
+            };
+            ui::set_button_title_if_changed(&self.toggle_unnamed_btn, &toggle_title);
 
-        // Security
-        self.auto_unlock_switch
-            .setState(if model.settings.auto_unlock_enabled { 1 } else { 0 });
-        self.platform_sso_switch
-            .setState(if model.settings.allow_platform_sso { 1 } else { 0 });
-        if model.has_password {
-            set_text(&self.password_status_label, "✓ 钥匙串中已保存登录密码");
-            self.password_status_label
-                .setTextColor(Some(&NSColor::systemGreenColor()));
-        } else {
-            set_text(&self.password_status_label, "钥匙串中尚未保存登录密码");
-            self.password_status_label
-                .setTextColor(Some(&NSColor::secondaryLabelColor()));
+            let filtered: Vec<_> = model
+                .discovered
+                .iter()
+                .filter(|d| {
+                    show_unnamed
+                        || d.is_named
+                        || model.settings.selected_device_id.as_deref() == Some(d.id.as_str())
+                })
+                .take(16)
+                .cloned()
+                .collect();
+
+            let sig = format!(
+                "{}:{}:{}",
+                show_unnamed,
+                model.settings.selected_device_id.as_deref().unwrap_or(""),
+                filtered
+                    .iter()
+                    .map(|d| format!("{}:{}:{}", d.id, d.name, d.rssi))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            );
+            if *self.last_device_signature.borrow() != sig {
+                *self.last_device_signature.borrow_mut() = sig;
+                *self.target.ivars().visible_device_ids.borrow_mut() =
+                    filtered.iter().map(|d| d.id.clone()).collect();
+
+                let mut rows = self.device_rows.borrow_mut();
+                if filtered.is_empty() {
+                    rows.clear();
+                    let views = self.device_list_card.arrangedSubviews();
+                    for i in (0..views.count()).rev() {
+                        let v = views.objectAtIndex(i);
+                        self.device_list_card.removeArrangedSubview(&v);
+                        v.removeFromSuperview();
+                    }
+                    let empty = ui::caption_label(
+                        mtm,
+                        if model.discovered.is_empty() {
+                            "正在扫描附近 BLE 设备，请确认蓝牙已开启…"
+                        } else {
+                            "暂未发现有名称的设备，可点击右上角「显示未命名」查看。"
+                        },
+                    );
+                    ui::add_card_row(mtm, &self.device_list_card, false, &empty);
+                } else if rows.len() == filtered.len() {
+                    // Fast path: reuse every NSButton, NSBox, NSStackView, and constraint in-place.
+                    for (idx, dev) in filtered.iter().enumerate() {
+                        let is_selected =
+                            model.settings.selected_device_id.as_deref() == Some(dev.id.as_str());
+                        update_device_row_in_place(mtm, &mut rows[idx], idx, dev, is_selected);
+                    }
+                } else {
+                    rows.clear();
+                    let views = self.device_list_card.arrangedSubviews();
+                    for i in (0..views.count()).rev() {
+                        let v = views.objectAtIndex(i);
+                        self.device_list_card.removeArrangedSubview(&v);
+                        v.removeFromSuperview();
+                    }
+                    for (idx, dev) in filtered.iter().enumerate() {
+                        if idx > 0 {
+                            let sep_wrap = NSView::new(mtm);
+                            sep_wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
+                            let sep = ui::separator(mtm);
+                            sep_wrap.addSubview(&sep);
+                            let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                                &objc2_foundation::NSArray::from_retained_slice(&[
+                                    sep.topAnchor().constraintEqualToAnchor(&sep_wrap.topAnchor()),
+                                    sep.bottomAnchor().constraintEqualToAnchor(&sep_wrap.bottomAnchor()),
+                                    ui::eq_anchor_const(&sep.leadingAnchor(), &sep_wrap.leadingAnchor(), 66.0),
+                                    ui::eq_anchor_const(&sep.trailingAnchor(), &sep_wrap.trailingAnchor(), -14.0),
+                                ]),
+                            );
+                            self.device_list_card.addArrangedSubview(&sep_wrap);
+                            ui::pin_full_width(&sep_wrap, &self.device_list_card);
+                        }
+                        let is_selected =
+                            model.settings.selected_device_id.as_deref() == Some(dev.id.as_str());
+                        let w = build_device_row(mtm, &self.target, idx, dev, is_selected);
+                        self.device_list_card.addArrangedSubview(&w.row_wrap);
+                        ui::pin_full_width(&w.row_wrap, &self.device_list_card);
+                        rows.push(w);
+                    }
+                }
+            }
         }
-        self.clear_password_btn.setHidden(!model.has_password);
-        set_text(
-            &self.unlock_result_label,
-            &format!("最近一次解锁结果：{}", model.last_unlock_result),
-        );
 
-        // Permissions & diagnostics with real Fluent Color status icons
-        let perm_key = (
-            Some(model.is_bluetooth_allowed()),
-            Some(model.accessibility_trusted),
-            Some(model.post_event_access),
-            Some(model.listen_event_access),
-        );
-        if *self.last_perm_icons.borrow() != perm_key {
-            *self.last_perm_icons.borrow_mut() = perm_key;
-            for (slot, ok) in [
-                (&self.perm_bt_icon_slot, model.is_bluetooth_allowed()),
-                (&self.perm_ax_icon_slot, model.accessibility_trusted),
-                (&self.perm_pe_icon_slot, model.post_event_access),
-                (&self.perm_li_icon_slot, model.listen_event_access),
-            ] {
-                let subs = slot.subviews();
+        // ===== Page 2: 距离与规则 (only update when active) =====
+        if active == 2 {
+            if *self.last_rule_presets.borrow() != Some(preset_flags) {
+                *self.last_rule_presets.borrow_mut() = Some(preset_flags);
+                for (idx, btn) in self.rule_preset_buttons.iter().enumerate() {
+                    ui::style_preset_button(btn, preset_flags[idx]);
+                }
+            }
+            let zone_key = (cfg.lock_rssi, cfg.unlock_rssi, model.smoothed_rssi);
+            if *self.last_distance_zone_key.borrow() != zone_key {
+                *self.last_distance_zone_key.borrow_mut() = zone_key;
+                let subs = self.zone_bar_slot.subviews();
                 for i in (0..subs.count()).rev() {
                     subs.objectAtIndex(i).removeFromSuperview();
                 }
-                let path = if ok {
-                    "icons/ui/check-badge.png"
-                } else {
-                    "icons/ui/warning-color.png"
-                };
-                let sym = if ok { "checkmark.circle.fill" } else { "exclamationmark.triangle.fill" };
-                let color = if ok {
+                let bar =
+                    ui::threshold_zone_bar(mtm, cfg.lock_rssi, cfg.unlock_rssi, model.smoothed_rssi);
+                self.zone_bar_slot.addSubview(&bar);
+                let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                    &objc2_foundation::NSArray::from_retained_slice(&[
+                        bar.topAnchor().constraintEqualToAnchor(&self.zone_bar_slot.topAnchor()),
+                        bar.bottomAnchor().constraintEqualToAnchor(&self.zone_bar_slot.bottomAnchor()),
+                        bar.leadingAnchor().constraintEqualToAnchor(&self.zone_bar_slot.leadingAnchor()),
+                        bar.trailingAnchor().constraintEqualToAnchor(&self.zone_bar_slot.trailingAnchor()),
+                    ]),
+                );
+            }
+
+            set_text(
+                &self.unlock_threshold_label,
+                &format!(
+                    "解锁距离：靠近至 {} 以内判定为在桌前",
+                    DistanceEstimate::describe(cfg.unlock_rssi)
+                ),
+            );
+            if self.unlock_slider.intValue() != cfg.unlock_rssi {
+                self.unlock_slider.setIntValue(cfg.unlock_rssi);
+            }
+            set_text(
+                &self.lock_threshold_label,
+                &format!(
+                    "锁定距离：远离至 {} 以外开始计时离开",
+                    DistanceEstimate::describe(cfg.lock_rssi)
+                ),
+            );
+            if self.lock_slider.intValue() != cfg.lock_rssi {
+                self.lock_slider.setIntValue(cfg.lock_rssi);
+            }
+            set_text(&self.lock_delay_label, &format!("{} 秒", cfg.lock_delay as i64));
+            if (self.lock_delay_stepper.doubleValue() - cfg.lock_delay).abs() > f64::EPSILON {
+                self.lock_delay_stepper.setDoubleValue(cfg.lock_delay);
+            }
+            set_text(&self.no_signal_label, &format!("{} 秒", cfg.no_signal_timeout as i64));
+            if (self.no_signal_stepper.doubleValue() - cfg.no_signal_timeout).abs() > f64::EPSILON {
+                self.no_signal_stepper.setDoubleValue(cfg.no_signal_timeout);
+            }
+            set_text(&self.window_size_label, &format!("{} 个", cfg.smoothing_window));
+            if self.window_size_stepper.intValue() != cfg.smoothing_window as i32 {
+                self.window_size_stepper.setIntValue(cfg.smoothing_window as i32);
+            }
+            set_text(&self.min_samples_label, &format!("{} 个", cfg.minimum_unlock_samples));
+            if (self.min_samples_stepper.maxValue() - cfg.smoothing_window as f64).abs()
+                > f64::EPSILON
+            {
+                self.min_samples_stepper.setMaxValue(cfg.smoothing_window as f64);
+            }
+            if self.min_samples_stepper.intValue() != cfg.minimum_unlock_samples as i32 {
+                self.min_samples_stepper.setIntValue(cfg.minimum_unlock_samples as i32);
+            }
+        }
+
+        // ===== Page 3: 安全与解锁 (only update when active) =====
+        if active == 3 {
+            let au_state = if model.settings.auto_unlock_enabled { 1 } else { 0 };
+            if self.auto_unlock_switch.state() != au_state {
+                self.auto_unlock_switch.setState(au_state);
+            }
+            let sso_state = if model.settings.allow_platform_sso { 1 } else { 0 };
+            if self.platform_sso_switch.state() != sso_state {
+                self.platform_sso_switch.setState(sso_state);
+            }
+            if model.has_password {
+                set_text(&self.password_status_label, "✓ 钥匙串中已保存登录密码");
+                self.password_status_label
+                    .setTextColor(Some(&NSColor::systemGreenColor()));
+            } else {
+                set_text(&self.password_status_label, "钥匙串中尚未保存登录密码");
+                self.password_status_label
+                    .setTextColor(Some(&NSColor::secondaryLabelColor()));
+            }
+            if self.clear_password_btn.isHidden() != !model.has_password {
+                self.clear_password_btn.setHidden(!model.has_password);
+            }
+            set_text(
+                &self.unlock_result_label,
+                &format!("最近一次解锁结果：{}", model.last_unlock_result),
+            );
+        }
+
+        // ===== Page 4: 权限与诊断 (only update when active) =====
+        if active == 4 {
+            let perm_key = (
+                Some(model.is_bluetooth_allowed()),
+                Some(model.accessibility_trusted),
+                Some(model.post_event_access),
+                Some(model.listen_event_access),
+            );
+            if *self.last_perm_icons.borrow() != perm_key {
+                *self.last_perm_icons.borrow_mut() = perm_key;
+                for (slot, ok) in [
+                    (&self.perm_bt_icon_slot, model.is_bluetooth_allowed()),
+                    (&self.perm_ax_icon_slot, model.accessibility_trusted),
+                    (&self.perm_pe_icon_slot, model.post_event_access),
+                    (&self.perm_li_icon_slot, model.listen_event_access),
+                ] {
+                    let subs = slot.subviews();
+                    for i in (0..subs.count()).rev() {
+                        subs.objectAtIndex(i).removeFromSuperview();
+                    }
+                    let path = if ok {
+                        "icons/ui/check-badge.png"
+                    } else {
+                        "icons/ui/warning-color.png"
+                    };
+                    let sym = if ok { "checkmark.circle.fill" } else { "exclamationmark.triangle.fill" };
+                    let color = if ok {
+                        NSColor::systemGreenColor()
+                    } else {
+                        NSColor::systemOrangeColor()
+                    };
+                    let iv = ui::asset_image_view(mtm, path, 18.0, Some(sym), Some(&color));
+                    slot.addSubview(&iv);
+                    let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                        &objc2_foundation::NSArray::from_retained_slice(&[
+                            iv.centerXAnchor().constraintEqualToAnchor(&slot.centerXAnchor()),
+                            iv.centerYAnchor().constraintEqualToAnchor(&slot.centerYAnchor()),
+                        ]),
+                    );
+                }
+            }
+            let set_perm = |lbl: &NSTextField, ok: bool, detail: &str| {
+                ui::set_text_if_changed(lbl, detail);
+                let perm_color = if ok {
                     NSColor::systemGreenColor()
                 } else {
                     NSColor::systemOrangeColor()
                 };
-                let iv = ui::asset_image_view(mtm, path, 18.0, Some(sym), Some(&color));
-                slot.addSubview(&iv);
-                let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
-                    &objc2_foundation::NSArray::from_retained_slice(&[
-                        iv.centerXAnchor().constraintEqualToAnchor(&slot.centerXAnchor()),
-                        iv.centerYAnchor().constraintEqualToAnchor(&slot.centerYAnchor()),
-                    ]),
-                );
-            }
-        }
-        let set_perm = |lbl: &NSTextField, ok: bool, detail: &str| {
-            lbl.setStringValue(&NSString::from_str(detail));
-            let perm_color = if ok {
-                NSColor::systemGreenColor()
-            } else {
-                NSColor::systemOrangeColor()
+                lbl.setTextColor(Some(&perm_color));
             };
-            lbl.setTextColor(Some(&perm_color));
-        };
-        set_perm(&self.perm_bt_status, model.is_bluetooth_allowed(), model.bluetooth_auth_text());
-        set_perm(
-            &self.perm_ax_status,
-            model.accessibility_trusted,
-            if model.accessibility_trusted { "已授权" } else { "未授权" },
-        );
-        set_perm(
-            &self.perm_pe_status,
-            model.post_event_access,
-            if model.post_event_access { "已授权" } else { "未授权" },
-        );
-        set_perm(
-            &self.perm_li_status,
-            model.listen_event_access,
-            if model.listen_event_access { "已授权" } else { "未授权" },
-        );
-        set_text(&self.stats_locks_label, &model.settings.lock_count.to_string());
-        set_text(&self.stats_auto_locks_label, &model.settings.auto_lock_count.to_string());
-        set_text(
-            &self.stats_unlocks_label,
-            &model.settings.proximity_unlock_count.to_string(),
-        );
-        set_text(&self.diag_event_label, &format!("最近事件：{}", model.last_event));
-        set_text(&self.diag_snapshot_label, &model.screen_lock_snapshot_text);
-
-        // Refresh visual event timeline / raw log viewer only when tab 5 is visible.
-        set_text(&self.log_stat_locks, &model.settings.lock_count.to_string());
-        set_text(&self.log_stat_auto, &model.settings.auto_lock_count.to_string());
-        set_text(
-            &self.log_stat_unlocks,
-            &model.settings.proximity_unlock_count.to_string(),
-        );
-        let filter_mode = self.target.ivars().log_filter_mode.get();
-        let raw_mode = self.target.ivars().log_raw_mode.get();
-        let filter_changed =
-            self.last_log_filter.get() != filter_mode || self.last_log_raw_mode.get() != raw_mode;
-        let next_tick = self.last_log_tick.get().wrapping_add(1);
-        self.last_log_tick.set(next_tick);
-        if active == 5 && (filter_changed || next_tick <= 2 || next_tick % 2 == 0) {
-            self.last_log_filter.set(filter_mode);
-            self.last_log_raw_mode.set(raw_mode);
-            for (idx, btn) in self.log_filter_buttons.iter().enumerate() {
-                ui::style_preset_button(btn, idx == filter_mode);
-            }
-            self.log_mode_btn.setTitle(&NSString::from_str(if raw_mode {
-                "时间线"
-            } else {
-                "原始文本"
-            }));
-            self.log_timeline_card.setHidden(raw_mode);
-            self.log_raw_card.setHidden(!raw_mode);
-
-            let (events, counts) = crate::log::read_recent_events(240);
-            let filtered: Vec<_> = events
-                .into_iter()
-                .filter(|ev| match_log_filter(ev, filter_mode))
-                .take(80)
-                .collect();
-            let sig = format!(
-                "{filter_mode}:{raw_mode}:{}:{}",
-                filtered.len(),
-                filtered
-                    .first()
-                    .map(|e| e.raw.as_str())
-                    .unwrap_or("")
+            set_perm(&self.perm_bt_status, model.is_bluetooth_allowed(), model.bluetooth_auth_text());
+            set_perm(
+                &self.perm_ax_status,
+                model.accessibility_trusted,
+                if model.accessibility_trusted { "已授权" } else { "未授权" },
             );
-            if *self.last_log_signature.borrow() != sig {
-                *self.last_log_signature.borrow_mut() = sig;
-                let filter_name = match filter_mode {
-                    1 => "锁屏",
-                    2 => "解锁",
-                    3 => "接近 / 离开",
-                    4 => "权限",
-                    5 => "全部（含心跳与界面记录）",
-                    _ => "关键事件（已过滤心跳与窗口记录）",
-                };
-                let full_path = crate::log::log_file_path().display().to_string();
-                set_text(
-                    &self.log_meta_label,
-                    &format!(
-                        "{filter_name} · 当前 {} 条（共关键 {} · 锁屏 {} · 解锁 {} · 权限 {}）",
-                        filtered.len(),
-                        counts.key_events,
-                        counts.lock_events,
-                        counts.unlock_events,
-                        counts.perm_events,
-                    ),
-                );
-                self.log_meta_label
-                    .setToolTip(Some(&NSString::from_str(&full_path)));
+            set_perm(
+                &self.perm_pe_status,
+                model.post_event_access,
+                if model.post_event_access { "已授权" } else { "未授权" },
+            );
+            set_perm(
+                &self.perm_li_status,
+                model.listen_event_access,
+                if model.listen_event_access { "已授权" } else { "未授权" },
+            );
+            set_text(&self.stats_locks_label, &model.settings.lock_count.to_string());
+            set_text(&self.stats_auto_locks_label, &model.settings.auto_lock_count.to_string());
+            set_text(
+                &self.stats_unlocks_label,
+                &model.settings.proximity_unlock_count.to_string(),
+            );
+            set_text(&self.diag_event_label, &format!("最近事件：{}", model.last_event));
+            set_text(&self.diag_snapshot_label, &model.screen_lock_snapshot_text);
+        }
 
-                if raw_mode {
-                    let raw_text = if filtered.is_empty() {
-                        "（当前筛选下暂无日志记录）".to_string()
-                    } else {
-                        filtered
-                            .iter()
-                            .map(|e| e.raw.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    };
-                    set_text(&self.log_text_label, &raw_text);
-                } else {
-                    let arranged = self.log_timeline_stack.arrangedSubviews();
-                    for i in (0..arranged.count()).rev() {
-                        let v = arranged.objectAtIndex(i);
-                        self.log_timeline_stack.removeArrangedSubview(&v);
-                        v.removeFromSuperview();
+        // ===== Page 5: 运行日志 (wall-clock throttled to >= 2s when active) =====
+        if active == 5 {
+            set_text(&self.log_stat_locks, &model.settings.lock_count.to_string());
+            set_text(&self.log_stat_auto, &model.settings.auto_lock_count.to_string());
+            set_text(
+                &self.log_stat_unlocks,
+                &model.settings.proximity_unlock_count.to_string(),
+            );
+            let filter_mode = self.target.ivars().log_filter_mode.get();
+            let raw_mode = self.target.ivars().log_raw_mode.get();
+            let filter_changed =
+                self.last_log_filter.get() != filter_mode || self.last_log_raw_mode.get() != raw_mode;
+            let force_refresh = self.target.ivars().force_log_refresh.replace(false);
+            let now = std::time::Instant::now();
+            let due = self
+                .last_log_refresh_at
+                .borrow()
+                .map(|t| now.duration_since(t) >= std::time::Duration::from_secs(2))
+                .unwrap_or(true);
+            if tab_changed || filter_changed || force_refresh || due {
+                *self.last_log_refresh_at.borrow_mut() = Some(now);
+                if filter_changed || tab_changed {
+                    self.last_log_filter.set(filter_mode);
+                    self.last_log_raw_mode.set(raw_mode);
+                    for (idx, btn) in self.log_filter_buttons.iter().enumerate() {
+                        ui::style_preset_button(btn, idx == filter_mode);
                     }
-                    if filtered.is_empty() {
-                        let empty_row = ui::hstack(mtm, 10.0);
-                        empty_row.addArrangedSubview(&ui::sf_icon(
-                            mtm,
-                            "tray",
-                            16.0,
-                            &NSColor::secondaryLabelColor(),
-                        ));
-                        let empty_col = ui::vstack(mtm, 2.0);
-                        empty_col.addArrangedSubview(&ui::body_label(mtm, "当前筛选下暂无事件记录"));
-                        empty_col.addArrangedSubview(&ui::caption_label(
-                            mtm,
-                            "尝试切换上方分类（如「关键」或「全部」），或在离开/靠近触发后自动更新。",
-                        ));
-                        empty_row.addArrangedSubview(&empty_col);
-                        ui::add_card_row(mtm, &self.log_timeline_stack, false, &empty_row);
+                    ui::set_button_title_if_changed(
+                        &self.log_mode_btn,
+                        if raw_mode { "时间线" } else { "原始文本" },
+                    );
+                    self.log_timeline_card.setHidden(raw_mode);
+                    self.log_raw_card.setHidden(!raw_mode);
+                }
+
+                let (events, counts) = crate::log::read_recent_events(240);
+                let filtered: Vec<_> = events
+                    .into_iter()
+                    .filter(|ev| match_log_filter(ev, filter_mode))
+                    .take(80)
+                    .collect();
+                let sig = format!(
+                    "{filter_mode}:{raw_mode}:{}:{}",
+                    filtered.len(),
+                    filtered
+                        .first()
+                        .map(|e| e.raw.as_str())
+                        .unwrap_or("")
+                );
+                if *self.last_log_signature.borrow() != sig {
+                    *self.last_log_signature.borrow_mut() = sig;
+                    let filter_name = match filter_mode {
+                        1 => "锁屏",
+                        2 => "解锁",
+                        3 => "接近 / 离开",
+                        4 => "权限",
+                        5 => "全部（含心跳与界面记录）",
+                        _ => "关键事件（已过滤心跳与窗口记录）",
+                    };
+                    let full_path = crate::log::log_file_path().display().to_string();
+                    set_text(
+                        &self.log_meta_label,
+                        &format!(
+                            "{filter_name} · 当前 {} 条（共关键 {} · 锁屏 {} · 解锁 {} · 权限 {}）",
+                            filtered.len(),
+                            counts.key_events,
+                            counts.lock_events,
+                            counts.unlock_events,
+                            counts.perm_events,
+                        ),
+                    );
+                    self.log_meta_label
+                        .setToolTip(Some(&NSString::from_str(&full_path)));
+
+                    if raw_mode {
+                        let raw_text = if filtered.is_empty() {
+                            "（当前筛选下暂无日志记录）".to_string()
+                        } else {
+                            filtered
+                                .iter()
+                                .map(|e| e.raw.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        };
+                        set_text(&self.log_text_label, &raw_text);
                     } else {
-                        for (idx, ev) in filtered.iter().enumerate() {
-                            let row = build_log_event_row(mtm, ev);
-                            ui::add_card_row(mtm, &self.log_timeline_stack, idx > 0, &row);
+                        let arranged = self.log_timeline_stack.arrangedSubviews();
+                        for i in (0..arranged.count()).rev() {
+                            let v = arranged.objectAtIndex(i);
+                            self.log_timeline_stack.removeArrangedSubview(&v);
+                            v.removeFromSuperview();
+                        }
+                        if filtered.is_empty() {
+                            let empty_row = ui::hstack(mtm, 10.0);
+                            empty_row.addArrangedSubview(&ui::sf_icon(
+                                mtm,
+                                "tray",
+                                16.0,
+                                &NSColor::secondaryLabelColor(),
+                            ));
+                            let empty_col = ui::vstack(mtm, 2.0);
+                            empty_col.addArrangedSubview(&ui::body_label(mtm, "当前筛选下暂无事件记录"));
+                            empty_col.addArrangedSubview(&ui::caption_label(
+                                mtm,
+                                "尝试切换上方分类（如「关键」或「全部」），或在离开/靠近触发后自动更新。",
+                            ));
+                            empty_row.addArrangedSubview(&empty_col);
+                            ui::add_card_row(mtm, &self.log_timeline_stack, false, &empty_row);
+                        } else {
+                            for (idx, ev) in filtered.iter().enumerate() {
+                                let row = build_log_event_row(mtm, ev);
+                                ui::add_card_row(mtm, &self.log_timeline_stack, idx > 0, &row);
+                            }
                         }
                     }
                 }

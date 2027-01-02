@@ -298,6 +298,8 @@ impl Coordinator {
             if let Some(updated) = self.monitor.sweep_stale() {
                 self.model.discovered = updated;
             }
+        } else if let Some(updated) = self.monitor.take_devices_if_dirty() {
+            self.model.discovered = updated;
         }
         if self.tick_count % 5 == 0 && self.model.settings.selected_device_id.is_some() {
             let age = self
@@ -367,18 +369,28 @@ impl Coordinator {
     }
 
     pub fn refresh_ui(&self) {
-        self.status_menu.refresh(self.mtm, &self.model);
+        self.status_menu.refresh(self.mtm, &self.model, false);
         if let Some(ref win) = self.settings_window {
-            win.refresh(self.mtm, &self.model);
+            if win.is_visible() {
+                win.refresh(self.mtm, &self.model);
+            }
         }
         if let Some(ref win) = self.onboarding_window {
-            win.refresh(self.mtm, &self.model);
+            if win.is_visible() {
+                win.refresh(self.mtm, &self.model);
+            }
         }
+    }
+
+    pub fn refresh_status_menu_for_open(&self) {
+        self.status_menu.refresh(self.mtm, &self.model, true);
     }
 
     pub fn refresh_settings_only(&self) {
         if let Some(ref win) = self.settings_window {
-            win.refresh(self.mtm, &self.model);
+            if win.is_visible() {
+                win.refresh(self.mtm, &self.model);
+            }
         }
     }
 
@@ -415,11 +427,16 @@ impl Coordinator {
             return;
         }
         self.model.raw_rssi = Some(rssi);
+        let prev_presence = self.model.presence;
         let events = self.engine.ingest(rssi, now_secs());
         self.model.presence = self.engine.state();
         self.model.smoothed_rssi = self.engine.smoothed_rssi();
+        let had_events = !events.is_empty();
         self.handle_events(events);
-        self.refresh_ui();
+        // Repaint immediately on presence transitions/events; let 1s tick repaint RSSI jitter.
+        if had_events || self.model.presence != prev_presence {
+            self.refresh_ui();
+        }
     }
 
     fn handle_events(&mut self, events: Vec<ProximityEvent>) {

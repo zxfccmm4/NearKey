@@ -13,11 +13,11 @@ use objc2_app_kit::{
     NSTextField, NSView, NSViewController,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSRectEdge, NSSize, NSString};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 struct PopoverIvars {
     badge_slot: Retained<NSView>,
-    bars_slot: Retained<NSView>,
+    bars: [Retained<NSView>; 4],
     presence_label: Retained<NSTextField>,
     device_label: Retained<NSTextField>,
     rssi_label: Retained<NSTextField>,
@@ -25,7 +25,10 @@ struct PopoverIvars {
     event_label: Retained<NSTextField>,
     pause_btn: Retained<NSButton>,
     last_state: RefCell<(Presence, bool, String, bool)>,
-    last_bars_rssi: RefCell<Option<i32>>,
+    last_bars_level: Cell<i32>,
+    last_paused: Cell<Option<bool>>,
+    last_status_symbol: RefCell<String>,
+    last_status_tip: RefCell<String>,
     popover_ref: RefCell<Option<Retained<NSPopover>>>,
 }
 
@@ -101,7 +104,7 @@ define_class!(
                 unsafe { pop.performClose(None) };
                 return;
             }
-            with_coordinator(|c| c.refresh_ui());
+            with_coordinator(|c| c.refresh_status_menu_for_open());
             if let Some(btn) = self.ivars().status_item.button(mtm) {
                 pop.showRelativeToRect_ofView_preferredEdge(
                     btn.bounds(),
@@ -147,8 +150,7 @@ impl StatusMenuController {
             ]),
         );
 
-        let bars_slot = NSView::new(mtm);
-        bars_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let (bars_slot, bars) = ui::reusable_signal_bars(mtm);
         let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
             &objc2_foundation::NSArray::from_retained_slice(&[
                 ui::eq_const(&bars_slot.widthAnchor(), 20.0),
@@ -174,7 +176,7 @@ impl StatusMenuController {
         );
         let target_ivars = PopoverIvars {
             badge_slot: badge_slot.clone(),
-            bars_slot: bars_slot.clone(),
+            bars,
             presence_label: presence_label.clone(),
             device_label: device_label.clone(),
             rssi_label: rssi_label.clone(),
@@ -182,7 +184,10 @@ impl StatusMenuController {
             event_label: event_label.clone(),
             pause_btn,
             last_state: RefCell::new((Presence::Unknown, false, String::new(), false)),
-            last_bars_rssi: RefCell::new(None),
+            last_bars_level: Cell::new(-1),
+            last_paused: Cell::new(None),
+            last_status_symbol: RefCell::new(String::new()),
+            last_status_tip: RefCell::new(String::new()),
             popover_ref: RefCell::new(None),
         };
         let target = {
@@ -321,7 +326,7 @@ impl StatusMenuController {
         }
     }
 
-    pub fn refresh(&self, mtm: MainThreadMarker, model: &AppModel) {
+    pub fn refresh(&self, mtm: MainThreadMarker, model: &AppModel, force_popover: bool) {
         let symbol = if model.is_paused {
             "pause.circle"
         } else {
@@ -331,15 +336,19 @@ impl StatusMenuController {
                 Presence::Unknown => "dot.radiowaves.left.and.right",
             }
         };
+        let iv = self.target.ivars();
         if let Some(btn) = self.status_item.button(mtm) {
-            if let Some(img) = ui::menu_bar_symbol_image(
-                symbol,
-                &format!("NearKey {}", model.presence.display_zh()),
-            ) {
-                btn.setImage(Some(&img));
+            if *iv.last_status_symbol.borrow() != symbol {
+                *iv.last_status_symbol.borrow_mut() = symbol.to_string();
+                if let Some(img) = ui::menu_bar_symbol_image(
+                    symbol,
+                    &format!("NearKey {}", model.presence.display_zh()),
+                ) {
+                    btn.setImage(Some(&img));
+                }
+                // Keep the menu bar clean: icon only, no RSSI text.
+                btn.setTitle(&NSString::from_str(""));
             }
-            // Keep the menu bar clean: icon only, no RSSI text.
-            btn.setTitle(&NSString::from_str(""));
             let tip = match model.smoothed_rssi {
                 Some(r) => format!(
                     "NearKey · {} · {}",
@@ -348,10 +357,16 @@ impl StatusMenuController {
                 ),
                 None => format!("NearKey · {}", model.presence.display_zh()),
             };
-            btn.setToolTip(Some(&NSString::from_str(&tip)));
+            if *iv.last_status_tip.borrow() != tip {
+                *iv.last_status_tip.borrow_mut() = tip.clone();
+                btn.setToolTip(Some(&NSString::from_str(&tip)));
+            }
         }
 
-        let iv = self.target.ivars();
+        if !force_popover && !self._popover.isShown() {
+            return;
+        }
+
         let sel_name = model.selected_device_name().to_string();
         let has_sel = model.settings.selected_device_id.is_some();
         let key = (model.presence, model.is_paused, sel_name.clone(), has_sel);
@@ -380,16 +395,10 @@ impl StatusMenuController {
             );
         }
 
-        if *iv.last_bars_rssi.borrow() != model.smoothed_rssi {
-            *iv.last_bars_rssi.borrow_mut() = model.smoothed_rssi;
-            let subs = iv.bars_slot.subviews();
-            for i in (0..subs.count()).rev() {
-                subs.objectAtIndex(i).removeFromSuperview();
-            }
-            if let Some(r) = model.smoothed_rssi {
-                let bars = ui::signal_bars(mtm, r);
-                iv.bars_slot.addSubview(&bars);
-            }
+        let bar_level = model.smoothed_rssi.map(ui::signal_level).unwrap_or(-1);
+        if iv.last_bars_level.get() != bar_level {
+            iv.last_bars_level.set(bar_level);
+            ui::update_signal_bars(&iv.bars, model.smoothed_rssi);
         }
 
         let title = if model.is_paused {
@@ -401,29 +410,32 @@ impl StatusMenuController {
                 Presence::Unknown => "等待信号",
             }
         };
-        iv.presence_label.setStringValue(&NSString::from_str(title));
-        iv.device_label
-            .setStringValue(&NSString::from_str(model.selected_device_name()));
+        ui::set_text_if_changed(&iv.presence_label, title);
+        ui::set_text_if_changed(&iv.device_label, model.selected_device_name());
         let dist_text = model
             .smoothed_rssi
             .map(DistanceEstimate::describe)
             .unwrap_or_else(|| "—".into());
-        iv.rssi_label.setStringValue(&NSString::from_str(&dist_text));
-        iv.dist_label.setStringValue(&NSString::from_str(
+        ui::set_text_if_changed(&iv.rssi_label, &dist_text);
+        ui::set_text_if_changed(
+            &iv.dist_label,
             if model.smoothed_rssi.is_some() { "估算距离" } else { "等待测距" },
-        ));
-        iv.event_label.setStringValue(&NSString::from_str(&model.last_event));
-        iv.pause_btn.setTitle(&NSString::from_str(if model.is_paused {
-            "恢复监测"
-        } else {
-            "暂停监测"
-        }));
-        if let Some(img) = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(if model.is_paused { "play.fill" } else { "pause.fill" }),
-            None,
-        ) {
-            img.setTemplate(true);
-            iv.pause_btn.setImage(Some(&img));
+        );
+        ui::set_text_if_changed(&iv.event_label, &model.last_event);
+        if iv.last_paused.get() != Some(model.is_paused) {
+            iv.last_paused.set(Some(model.is_paused));
+            iv.pause_btn.setTitle(&NSString::from_str(if model.is_paused {
+                "恢复监测"
+            } else {
+                "暂停监测"
+            }));
+            if let Some(img) = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(if model.is_paused { "play.fill" } else { "pause.fill" }),
+                None,
+            ) {
+                img.setTemplate(true);
+                iv.pause_btn.setImage(Some(&img));
+            }
         }
     }
 }

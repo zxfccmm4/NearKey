@@ -24,6 +24,8 @@ struct DelegateIvars {
     devices: RefCell<HashMap<String, DiscoveredDevice>>,
     peripherals: RefCell<HashMap<String, Retained<AnyObject>>>,
     is_scanning: RefCell<bool>,
+    devices_dirty: RefCell<bool>,
+    last_devices_push: RefCell<Option<Instant>>,
 }
 
 define_class!(
@@ -99,9 +101,11 @@ define_class!(
                 }
             }
 
-            let changed = {
+            let (changed, is_first, is_new_named) = {
                 let mut map = self.ivars().devices.borrow_mut();
+                let was_empty = map.is_empty();
                 let prev = map.get(&id);
+                let is_new = prev.is_none();
                 let did_change = prev
                     .map(|p| p.rssi != value || p.name != display_name)
                     .unwrap_or(true);
@@ -115,13 +119,27 @@ define_class!(
                         is_named,
                     },
                 );
-                did_change
+                (did_change, was_empty, is_new && is_named)
             };
 
             if changed {
-                let sorted = self.sorted_devices();
-                if let Some(cb) = self.ivars().sink.borrow().on_devices_update.as_ref() {
-                    cb(sorted);
+                let now = Instant::now();
+                let due = self
+                    .ivars()
+                    .last_devices_push
+                    .borrow()
+                    .map(|t| now.duration_since(t) >= Duration::from_secs(1))
+                    .unwrap_or(true);
+                if is_first || is_new_named || due {
+                    *self.ivars().last_devices_push.borrow_mut() = Some(now);
+                    *self.ivars().devices_dirty.borrow_mut() = false;
+                    let sorted = self.sorted_devices();
+                    if let Some(cb) = self.ivars().sink.borrow().on_devices_update.as_ref() {
+                        cb(sorted);
+                    }
+                } else {
+                    // Coalesce high-frequency RSSI jitter; flushed by Coordinator::tick().
+                    *self.ivars().devices_dirty.borrow_mut() = true;
                 }
             }
             if let Some(cb) = self.ivars().sink.borrow().on_rssi.as_ref() {
@@ -206,6 +224,8 @@ impl NKCentralDelegate {
             devices: RefCell::new(HashMap::new()),
             peripherals: RefCell::new(HashMap::new()),
             is_scanning: RefCell::new(false),
+            devices_dirty: RefCell::new(false),
+            last_devices_push: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -230,8 +250,23 @@ impl NKCentralDelegate {
 
     fn sorted_devices(&self) -> Vec<DiscoveredDevice> {
         let mut list: Vec<DiscoveredDevice> = self.ivars().devices.borrow().values().cloned().collect();
-        list.sort_by(|a, b| b.rssi.cmp(&a.rssi).then_with(|| a.id.cmp(&b.id)));
+        // Bucket RSSI in 5 dBm steps so minor jitter does not constantly reorder rows.
+        list.sort_by(|a, b| {
+            b.rssi
+                .div_euclid(5)
+                .cmp(&a.rssi.div_euclid(5))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         list
+    }
+
+    fn take_devices_if_dirty(&self) -> Option<Vec<DiscoveredDevice>> {
+        if !*self.ivars().devices_dirty.borrow() {
+            return None;
+        }
+        *self.ivars().devices_dirty.borrow_mut() = false;
+        *self.ivars().last_devices_push.borrow_mut() = Some(Instant::now());
+        Some(self.sorted_devices())
     }
 
     /// Removes devices not seen in the last 20s and releases stale peripheral references.
@@ -302,5 +337,9 @@ impl BLEMonitor {
 
     pub fn sweep_stale(&self) -> Option<Vec<DiscoveredDevice>> {
         self.delegate.sweep_stale()
+    }
+
+    pub fn take_devices_if_dirty(&self) -> Option<Vec<DiscoveredDevice>> {
+        self.delegate.take_devices_if_dirty()
     }
 }
