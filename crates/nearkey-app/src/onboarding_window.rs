@@ -9,8 +9,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSButton, NSColor, NSControlSize, NSSecureTextField, NSStackView,
-    NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSBackingStoreType, NSButton, NSColor, NSControlSize, NSSecureTextField, NSSegmentedControl,
+    NSStackView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -115,8 +115,8 @@ define_class!(
         }
 
         #[unsafe(method(selectPreset:))]
-        fn select_preset(&self, sender: &NSButton) {
-            let preset = match sender.tag() {
+        fn select_preset(&self, sender: &NSSegmentedControl) {
+            let preset = match sender.selectedSegment() {
                 0 => DistancePreset::Near,
                 2 => DistancePreset::Far,
                 _ => DistancePreset::Standard,
@@ -148,7 +148,7 @@ pub struct OnboardingWindow {
     perm_status: Retained<NSTextField>,
     pw_status: Retained<NSTextField>,
     device_list_stack: Retained<NSStackView>,
-    preset_buttons: Vec<Retained<NSButton>>,
+    preset_picker: Retained<NSSegmentedControl>,
     preset_status: Retained<NSTextField>,
     last_device_signature: RefCell<String>,
 }
@@ -274,19 +274,15 @@ impl OnboardingWindow {
         ));
         let (pr_card, pr_stack) = ui::grouped_card(mtm);
         let p_row = ui::hstack(mtm, 8.0);
-        let mut preset_buttons = Vec::new();
-        for (idx, preset) in DistancePreset::ALL.iter().enumerate() {
-            let btn = ui::preset_button(
-                mtm,
-                preset.title(),
-                idx as isize,
-                idx == 1,
-                Some(&target),
-                sel!(selectPreset:),
-            );
-            preset_buttons.push(btn);
-        }
-        p_row.addArrangedSubview(&ui::segmented_pill_bar(mtm, &preset_buttons));
+        let preset_labels: Vec<&str> = DistancePreset::ALL.iter().map(|p| p.title()).collect();
+        let preset_picker = ui::glass_segmented_picker(
+            mtm,
+            &preset_labels,
+            Some(1),
+            Some(&target),
+            sel!(selectPreset:),
+        );
+        p_row.addArrangedSubview(&preset_picker);
         p_row.addArrangedSubview(&ui::spacer(mtm));
         let preset_status = ui::caption_label(mtm, "当前范围：靠近至 ≈1.1 m 解锁 / 远离至 ≈11.2 m 锁定");
         ui::add_card_row(mtm, &pr_stack, false, &p_row);
@@ -385,7 +381,7 @@ impl OnboardingWindow {
             perm_status,
             pw_status,
             device_list_stack,
-            preset_buttons,
+            preset_picker,
             preset_status,
             last_device_signature: RefCell::new(String::new()),
         }
@@ -471,11 +467,10 @@ impl OnboardingWindow {
             },
         );
         let cfg = &model.settings.proximity;
-        for (idx, btn) in self.preset_buttons.iter().enumerate() {
-            let p = DistancePreset::ALL[idx];
-            let active = cfg.unlock_rssi == p.unlock_rssi() && cfg.lock_rssi == p.lock_rssi();
-            ui::style_preset_button(btn, active);
-        }
+        let sel_idx = DistancePreset::ALL
+            .iter()
+            .position(|p| cfg.unlock_rssi == p.unlock_rssi() && cfg.lock_rssi == p.lock_rssi());
+        ui::set_segmented_selected(&self.preset_picker, sel_idx);
         self.preset_status.setStringValue(&NSString::from_str(&format!(
             "当前范围：靠近至 {} 解锁 / 远离至 {} 锁定",
             nearkey_core::DistanceEstimate::describe(cfg.unlock_rssi),

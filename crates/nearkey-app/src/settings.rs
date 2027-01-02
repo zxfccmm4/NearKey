@@ -44,6 +44,12 @@ pub struct StoredSettings {
     /// Persistent counter of successful unlocks after approaching the Mac.
     #[serde(default)]
     pub proximity_unlock_count: u64,
+    /// Automatically check GitHub Releases for newer versions on launch.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// Unix timestamp of the last completed update check.
+    #[serde(default)]
+    pub last_update_check_at: Option<i64>,
 }
 
 fn default_true() -> bool {
@@ -63,6 +69,8 @@ impl Default for StoredSettings {
             lock_count: 0,
             auto_lock_count: 0,
             proximity_unlock_count: 0,
+            auto_check_updates: true,
+            last_update_check_at: None,
         }
     }
 }
@@ -112,6 +120,7 @@ pub struct AppModel {
     pub launch_at_login: bool,
     pub launch_at_login_status_text: String,
     pub screen_lock_snapshot_text: String,
+    pub update_state: crate::updater::UpdateState,
 }
 
 impl Default for AppModel {
@@ -134,6 +143,7 @@ impl Default for AppModel {
             launch_at_login: false,
             launch_at_login_status_text: "未启用".to_string(),
             screen_lock_snapshot_text: "—".to_string(),
+            update_state: crate::updater::UpdateState::Idle,
         }
     }
 }

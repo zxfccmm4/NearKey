@@ -107,16 +107,23 @@ pub fn set_continuous_curve(layer: &objc2_quartz_core::CALayer) {
     }
 }
 
-/// Applies macOS 26 rounded capsule bezel style (`NSBezelStylePush` automatically renders
-/// as a capsule on macOS 26 Tahoe; `setBezelStyle` keeps macOS 14–15 fallback clean).
+fn has_liquid_glass() -> bool {
+    AnyClass::get(c"NSGlassEffectView").is_some()
+}
+
+/// Applies macOS 26 Liquid Glass capsule bezel style (`NSBezelStyleGlass = 16` +
+/// `NSControlBorderShapeCapsule = 1`) with clean `NSBezelStyle::Push` fallback on macOS 14–15.
 pub fn set_capsule_bezel(btn: &NSButton) {
-    btn.setBezelStyle(NSBezelStyle::Push);
-    // On macOS 26, NSButton supports setBorderShape: NSControlBorderShapeCapsule (1)
     unsafe {
+        if has_liquid_glass() {
+            let _: () = msg_send![btn, setBezelStyle: 16_usize]; // NSBezelStyleGlass
+        } else {
+            btn.setBezelStyle(NSBezelStyle::Push);
+        }
         let sel_bs = objc2::sel!(setBorderShape:);
         let responds: bool = msg_send![btn, respondsToSelector: sel_bs];
         if responds {
-            let _: () = msg_send![btn, setBorderShape: 1_isize];
+            let _: () = msg_send![btn, setBorderShape: 1_isize]; // NSControlBorderShapeCapsule
         }
     }
 }
@@ -320,6 +327,7 @@ pub fn colored_dot_legend(mtm: MainThreadMarker, color: &NSColor, text: &str) ->
     row
 }
 
+#[allow(dead_code)]
 pub fn icon_button(
     mtm: MainThreadMarker,
     title: &str,
@@ -348,8 +356,8 @@ pub fn icon_button(
             btn.setImage(Some(&img));
         }
         unsafe {
-            // NSImageLeading = 2
-            let _: () = msg_send![&*btn, setImagePosition: 2_usize];
+            // NSImageLeading = 7 (keeps icon inline next to centered title; 2 is NSImageLeft edge)
+            let _: () = msg_send![&*btn, setImagePosition: 7_usize];
         }
     }
     btn
@@ -382,7 +390,7 @@ pub fn button(
     let btn = unsafe {
         NSButton::buttonWithTitle_target_action(&NSString::from_str(title), target, Some(action), mtm)
     };
-    btn.setBezelStyle(NSBezelStyle::Push);
+    set_capsule_bezel(&btn);
     btn.setTranslatesAutoresizingMaskIntoConstraints(false);
     btn
 }
@@ -903,6 +911,40 @@ pub fn nav_icon_tile(
     tile
 }
 
+pub fn device_kind_zh(name: &str, is_named: bool) -> &'static str {
+    if !is_named {
+        return "未命名广播";
+    }
+    let lower = name.to_lowercase();
+    if lower.contains("watch") {
+        "Apple Watch"
+    } else if lower.contains("iphone") {
+        "iPhone"
+    } else if lower.contains("ipad") {
+        "iPad"
+    } else if lower.contains("airpods") {
+        "AirPods"
+    } else if lower.contains("mac") {
+        "Mac"
+    } else {
+        "蓝牙外设"
+    }
+}
+
+pub fn signal_tier_zh(rssi: i32) -> &'static str {
+    if rssi >= -55 {
+        "信号极强"
+    } else if rssi >= -65 {
+        "信号良好"
+    } else if rssi >= -75 {
+        "信号一般"
+    } else if rssi >= -88 {
+        "信号较弱"
+    } else {
+        "信号极弱"
+    }
+}
+
 /// Real device stage card thumbnail (clean soft container + authentic Apple device PNG + optional live status dot).
 pub fn device_stage_badge(
     mtm: MainThreadMarker,
@@ -911,20 +953,30 @@ pub fn device_stage_badge(
     box_size: f64,
     tint: Option<&NSColor>,
 ) -> Retained<NSView> {
-    let corner = (box_size * 0.25).round();
+    let rel_path = device_asset_path(device_name, is_named);
+    let is_generic = rel_path == "icons/ui/generic-ble.png";
+    let corner = if is_generic {
+        (box_size * 0.5).round()
+    } else {
+        (box_size * 0.25).round()
+    };
     let accent = NSColor::controlAccentColor();
     let base_tint = tint.unwrap_or(&accent);
     let bg = if tint.is_some() {
         with_alpha(base_tint, 0.12)
+    } else if is_generic {
+        srgb(0.23, 0.51, 0.96, 0.10)
     } else {
         with_alpha(&NSColor::labelColor(), 0.06)
     };
     let border = if tint.is_some() {
-        with_alpha(base_tint, 0.26)
+        Some(with_alpha(base_tint, 0.26))
+    } else if is_generic {
+        None
     } else {
-        with_alpha(&NSColor::separatorColor(), 0.24)
+        Some(with_alpha(&NSColor::separatorColor(), 0.24))
     };
-    let stage = themed_custom_box(mtm, &bg, Some(&border), 0.75, corner);
+    let stage = themed_custom_box(mtm, &bg, border.as_deref(), if border.is_some() { 0.75 } else { 0.0 }, corner);
     let content: Retained<NSView> = unsafe { msg_send![&*stage, contentView] };
     content.setTranslatesAutoresizingMaskIntoConstraints(false);
     let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
@@ -935,10 +987,14 @@ pub fn device_stage_badge(
             content.trailingAnchor().constraintEqualToAnchor(&stage.trailingAnchor()),
         ],
     ));
-    let img_size = (box_size * 0.78).round();
+    let img_size = if is_generic {
+        (box_size * 0.64).round()
+    } else {
+        (box_size * 0.78).round()
+    };
     let img_view = asset_image_view(
         mtm,
-        device_asset_path(device_name, is_named),
+        rel_path,
         img_size,
         Some(device_icon_name(device_name, is_named)),
         tint,
@@ -1092,7 +1148,47 @@ pub fn toolbar_status_pill(mtm: MainThreadMarker) -> (Retained<NSView>, Retained
     (pill, dot_slot, lbl)
 }
 
-/// Capsule segmented container backing macOS 26 preset pickers.
+/// Native macOS 26 Liquid Glass capsule `NSSegmentedControl` (`NSSegmentStyleCapsule = 5`).
+/// Falls back to `NSSegmentStyleRounded` (`1`) on macOS 14–15.
+pub fn glass_segmented_picker(
+    mtm: MainThreadMarker,
+    labels: &[&str],
+    selected_idx: Option<usize>,
+    target: Option<&AnyObject>,
+    action: Sel,
+) -> Retained<objc2_app_kit::NSSegmentedControl> {
+    let seg = objc2_app_kit::NSSegmentedControl::new(mtm);
+    seg.setTranslatesAutoresizingMaskIntoConstraints(false);
+    seg.setSegmentCount(labels.len() as isize);
+    for (idx, lbl) in labels.iter().enumerate() {
+        seg.setLabel_forSegment(&NSString::from_str(lbl), idx as isize);
+    }
+    seg.setTrackingMode(objc2_app_kit::NSSegmentSwitchTracking::SelectOne);
+    seg.setControlSize(objc2_app_kit::NSControlSize::Regular);
+    unsafe {
+        let style: isize = if has_liquid_glass() { 5 } else { 1 };
+        let _: () = msg_send![&*seg, setSegmentStyle: style];
+        let sel_bs = objc2::sel!(setBorderShape:);
+        let responds: bool = msg_send![&*seg, respondsToSelector: sel_bs];
+        if responds {
+            let _: () = msg_send![&*seg, setBorderShape: 1_isize];
+        }
+        seg.setTarget(target);
+        seg.setAction(Some(action));
+    }
+    seg.setSelectedSegment(selected_idx.map(|i| i as isize).unwrap_or(-1));
+    seg
+}
+
+pub fn set_segmented_selected(seg: &objc2_app_kit::NSSegmentedControl, selected_idx: Option<usize>) {
+    let target_idx = selected_idx.map(|i| i as isize).unwrap_or(-1);
+    if seg.selectedSegment() != target_idx {
+        seg.setSelectedSegment(target_idx);
+    }
+}
+
+/// Capsule segmented container backing macOS 26 preset pickers (kept for compatibility).
+#[allow(dead_code)]
 pub fn segmented_pill_bar(mtm: MainThreadMarker, buttons: &[Retained<NSButton>]) -> Retained<NSView> {
     let bg = with_alpha(&NSColor::labelColor(), 0.08);
     let bar = themed_custom_box(mtm, &bg, None, 0.0, 14.0);
@@ -1176,7 +1272,7 @@ pub fn capsule_asset_button(
             img.setSize(objc2_foundation::NSSize::new(13.0, 13.0));
             btn.setImage(Some(&img));
             unsafe {
-                let _: () = msg_send![&*btn, setImagePosition: 2_usize]; // NSImageLeading
+                let _: () = msg_send![&*btn, setImagePosition: 7_usize]; // NSImageLeading
             }
         }
     }
@@ -1206,7 +1302,188 @@ pub fn status_dot(mtm: MainThreadMarker, color: &NSColor, size: f64) -> Retained
     dot
 }
 
+pub struct GlassCapsuleButton {
+    pub view: Retained<NSView>,
+    pub button: Retained<NSButton>,
+    icon_view: Option<Retained<NSImageView>>,
+    title_label: Retained<NSTextField>,
+    point_size: f64,
+}
+
+impl GlassCapsuleButton {
+    pub fn set_content(&self, title: &str, symbol: Option<&str>, fg_color: &NSColor) {
+        set_text_if_changed(&self.title_label, title);
+        self.title_label.setTextColor(Some(fg_color));
+        if let (Some(iv), Some(sym)) = (&self.icon_view, symbol) {
+            if let Some(img) = tinted_sf_symbol(sym, self.point_size, fg_color) {
+                iv.setImage(Some(&img));
+            }
+        }
+    }
+}
+
+fn tinted_sf_symbol(symbol: &str, point_size: f64, fg_color: &NSColor) -> Option<Retained<NSImage>> {
+    let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(symbol),
+        None,
+    )?;
+    let configured: Option<Retained<NSImage>> = unsafe {
+        let cfg: Retained<NSImageSymbolConfiguration> = msg_send![
+            class!(NSImageSymbolConfiguration),
+            configurationWithPointSize: point_size,
+            weight: NSFontWeightSemibold
+        ];
+        let tinted: Retained<NSImageSymbolConfiguration> = msg_send![
+            class!(NSImageSymbolConfiguration),
+            configurationWithHierarchicalColor: fg_color
+        ];
+        let merged: Retained<NSImageSymbolConfiguration> = msg_send![
+            &*cfg,
+            configurationByApplyingConfiguration: &*tinted
+        ];
+        msg_send![&*img, imageWithSymbolConfiguration: &*merged]
+    };
+    Some(configured.unwrap_or(img))
+}
+
+/// Native macOS 26 Liquid Glass capsule button (`NSGlassEffectView`) with a truly centered
+/// `[SF Symbol + label]` `NSStackView` and a full-bounds invisible `NSButton` hit target.
+/// Avoids AppKit `NSButtonCell.imagePosition` pushing icons to the leading bezel edge.
+#[allow(clippy::too_many_arguments)]
+pub fn glass_capsule_button(
+    mtm: MainThreadMarker,
+    title: &str,
+    symbol: Option<&str>,
+    fill_tint: Option<&NSColor>,
+    border_color: Option<&NSColor>,
+    fg_color: &NSColor,
+    height: f64,
+    corner_radius: f64,
+    point_size: f64,
+    font: &NSFont,
+    target: Option<&AnyObject>,
+    action: Sel,
+) -> GlassCapsuleButton {
+    let host = NSView::new(mtm);
+    host.setTranslatesAutoresizingMaskIntoConstraints(false);
+    host.setWantsLayer(true);
+    if let Some(layer) = host.layer() {
+        set_continuous_curve(&layer);
+        unsafe {
+            let _: () = msg_send![&*layer, setCornerRadius: corner_radius];
+            if let Some(tc) = fill_tint {
+                layer.setBackgroundColor(Some(&tc.CGColor()));
+                let bc = border_color
+                    .map(Retained::from)
+                    .unwrap_or_else(|| with_alpha(&NSColor::whiteColor(), 0.28));
+                layer.setBorderColor(Some(&bc.CGColor()));
+                let _: () = msg_send![&*layer, setBorderWidth: 0.75_f64];
+            } else if let Some(bc) = border_color {
+                layer.setBorderColor(Some(&bc.CGColor()));
+                let _: () = msg_send![&*layer, setBorderWidth: 0.5_f64];
+            }
+        }
+    }
+
+    let center_row = hstack(mtm, 5.5);
+    let icon_view = symbol.map(|sym| {
+        let iv = NSImageView::new(mtm);
+        iv.setTranslatesAutoresizingMaskIntoConstraints(false);
+        if let Some(img) = tinted_sf_symbol(sym, point_size, fg_color) {
+            iv.setImage(Some(&img));
+        }
+        let _ = NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                eq_const(&iv.widthAnchor(), point_size + 5.0),
+                eq_const(&iv.heightAnchor(), point_size + 5.0),
+            ]),
+        );
+        center_row.addArrangedSubview(&iv);
+        iv
+    });
+    let title_label = label(mtm, title, font, fg_color);
+    title_label.setAlignment(NSTextAlignment::Center);
+    center_row.addArrangedSubview(&title_label);
+    host.addSubview(&center_row);
+
+    // Full-bounds transparent hit-target button on top of the centered stack.
+    let click_btn = unsafe {
+        NSButton::buttonWithTitle_target_action(&NSString::from_str(""), target, Some(action), mtm)
+    };
+    click_btn.setBordered(false);
+    click_btn.setTranslatesAutoresizingMaskIntoConstraints(false);
+    unsafe {
+        let _: () = msg_send![&*click_btn, setTransparent: false];
+    }
+    host.addSubview(&click_btn);
+
+    let _ = NSLayoutConstraint::activateConstraints(&objc2_foundation::NSArray::from_retained_slice(
+        &[
+            center_row.centerXAnchor().constraintEqualToAnchor(&host.centerXAnchor()),
+            center_row.centerYAnchor().constraintEqualToAnchor(&host.centerYAnchor()),
+            click_btn.topAnchor().constraintEqualToAnchor(&host.topAnchor()),
+            click_btn.bottomAnchor().constraintEqualToAnchor(&host.bottomAnchor()),
+            click_btn.leadingAnchor().constraintEqualToAnchor(&host.leadingAnchor()),
+            click_btn.trailingAnchor().constraintEqualToAnchor(&host.trailingAnchor()),
+        ],
+    ));
+
+    let view: Retained<NSView> = if has_liquid_glass() {
+        let glass = liquid_glass_surface(mtm, corner_radius);
+        unsafe {
+            // NSGlassEffectViewStyleClear = 1 for tinted pills, Regular = 0 for neutral glass
+            let style: isize = if fill_tint.is_some() { 1 } else { 0 };
+            let _: () = msg_send![&*glass, setStyle: style];
+        }
+        set_glass_content(&glass, &host);
+        let _ = NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[eq_const(
+                &glass.heightAnchor(),
+                height,
+            )]),
+        );
+        glass
+    } else {
+        let fallback_bg = fill_tint
+            .map(Retained::from)
+            .unwrap_or_else(|| with_alpha(&NSColor::labelColor(), 0.08));
+        let box_view = themed_custom_box(
+            mtm,
+            &fallback_bg,
+            border_color,
+            if border_color.is_some() { 0.75 } else { 0.0 },
+            corner_radius,
+        );
+        let content: Retained<NSView> = unsafe { msg_send![&*box_view, contentView] };
+        content.setTranslatesAutoresizingMaskIntoConstraints(false);
+        content.addSubview(&host);
+        let _ = NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                eq_const(&box_view.heightAnchor(), height),
+                content.topAnchor().constraintEqualToAnchor(&box_view.topAnchor()),
+                content.bottomAnchor().constraintEqualToAnchor(&box_view.bottomAnchor()),
+                content.leadingAnchor().constraintEqualToAnchor(&box_view.leadingAnchor()),
+                content.trailingAnchor().constraintEqualToAnchor(&box_view.trailingAnchor()),
+                host.topAnchor().constraintEqualToAnchor(&content.topAnchor()),
+                host.bottomAnchor().constraintEqualToAnchor(&content.bottomAnchor()),
+                host.leadingAnchor().constraintEqualToAnchor(&content.leadingAnchor()),
+                host.trailingAnchor().constraintEqualToAnchor(&content.trailingAnchor()),
+            ]),
+        );
+        box_view
+    };
+
+    GlassCapsuleButton {
+        view,
+        button: click_btn,
+        icon_view,
+        title_label,
+        point_size,
+    }
+}
+
 /// Primary high-contrast action button (used for key action in Popover / wizard).
+#[allow(dead_code)]
 pub fn primary_icon_button(
     mtm: MainThreadMarker,
     title: &str,
@@ -1225,6 +1502,7 @@ pub fn primary_icon_button(
 }
 
 /// Styled rounded pill button for distance presets and inline segmented choices.
+#[allow(dead_code)]
 pub fn preset_button(
     mtm: MainThreadMarker,
     title: &str,
@@ -1241,6 +1519,7 @@ pub fn preset_button(
     btn
 }
 
+#[allow(dead_code)]
 pub fn style_preset_button(btn: &NSButton, selected: bool) {
     btn.setBordered(false);
     btn.setAlignment(NSTextAlignment::Center);
@@ -1273,6 +1552,7 @@ pub fn style_preset_button(btn: &NSButton, selected: bool) {
 }
 
 /// Applies minimum pill padding constraints once when creating a `preset_button`.
+#[allow(dead_code)]
 fn pad_preset_button(btn: &NSButton) {
     let size = btn.fittingSize();
     let min_w = (size.width + 20.0).max(56.0);

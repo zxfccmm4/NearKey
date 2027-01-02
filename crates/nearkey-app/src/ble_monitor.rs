@@ -250,13 +250,9 @@ impl NKCentralDelegate {
 
     fn sorted_devices(&self) -> Vec<DiscoveredDevice> {
         let mut list: Vec<DiscoveredDevice> = self.ivars().devices.borrow().values().cloned().collect();
-        // Bucket RSSI in 5 dBm steps so minor jitter does not constantly reorder rows.
-        list.sort_by(|a, b| {
-            b.rssi
-                .div_euclid(5)
-                .cmp(&a.rssi.div_euclid(5))
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        // Sort strictly by RSSI descending so displayed distances stay monotonically ordered.
+        // Rows are reused in-place and updates are throttled >= 1s, so this stays cheap.
+        list.sort_by(|a, b| b.rssi.cmp(&a.rssi).then_with(|| a.id.cmp(&b.id)));
         list
     }
 

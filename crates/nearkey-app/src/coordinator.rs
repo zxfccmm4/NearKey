@@ -13,6 +13,7 @@ use crate::settings_window::SettingsWindow;
 use crate::status_menu::StatusMenuController;
 use crate::system_actions;
 use crate::unlock_controller::{run_on_main_async, UnlockController, UnlockResult};
+use crate::updater::{self, UpdateInfo, UpdateState};
 use nearkey_core::{AwayReason, DistancePreset, Presence, ProximityConfig, ProximityEngine, ProximityEvent};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -135,6 +136,8 @@ pub struct Coordinator {
     distributed_observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     unlock_eligible: bool,
     tick_count: u64,
+    prompted_update_tag: Option<String>,
+    update_check_scheduled: bool,
 }
 
 impl Coordinator {
@@ -165,6 +168,8 @@ impl Coordinator {
             distributed_observers: Vec::new(),
             unlock_eligible: false,
             tick_count: 0,
+            prompted_update_tag: None,
+            update_check_scheduled: false,
         }
     }
 
@@ -263,6 +268,13 @@ impl Coordinator {
                 with_coordinator(Coordinator::show_onboarding);
             });
         }
+
+        if self.model.settings.auto_check_updates {
+            let last = self.model.settings.last_update_check_at.unwrap_or(0);
+            if updater::now_unix_secs() - last >= updater::AUTO_CHECK_INTERVAL_SECS {
+                self.update_check_scheduled = true;
+            }
+        }
     }
 
     fn shutdown(&mut self) {
@@ -294,6 +306,10 @@ impl Coordinator {
         self.refresh_permissions();
 
         self.tick_count += 1;
+        if self.update_check_scheduled && self.tick_count == 5 {
+            self.update_check_scheduled = false;
+            self.check_for_updates(false);
+        }
         if self.tick_count % 2 == 0 {
             if let Some(updated) = self.monitor.sweep_stale() {
                 self.model.discovered = updated;
@@ -769,6 +785,168 @@ impl Coordinator {
             let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(s));
             let _ = NSWorkspace::sharedWorkspace().openURL(&url);
         }
+    }
+
+    pub fn toggle_auto_check_updates(&mut self, on: bool) {
+        self.model.settings.auto_check_updates = on;
+        SettingsStore::save(&self.model.settings);
+        log::write("settings", &format!("autoCheckUpdates={on}"));
+        self.refresh_settings_only();
+    }
+
+    pub fn check_for_updates(&mut self, manual: bool) {
+        if matches!(
+            self.model.update_state,
+            UpdateState::Checking | UpdateState::Downloading { .. }
+        ) {
+            return;
+        }
+        self.model.update_state = UpdateState::Checking;
+        self.refresh_settings_only();
+
+        std::thread::spawn(move || {
+            let res = updater::check_latest_release();
+            let ts = updater::now_unix_secs();
+            run_on_main_async(move || {
+                with_coordinator(|c| {
+                    c.model.settings.last_update_check_at = Some(ts);
+                    SettingsStore::save(&c.model.settings);
+                    match res {
+                        Ok(Some(info)) => {
+                            let tag = info.tag.clone();
+                            let should_prompt = manual
+                                || c.prompted_update_tag.as_deref() != Some(tag.as_str());
+                            log::write("app", &format!("update available: {tag}"));
+                            c.model.update_state = UpdateState::Available(info.clone());
+                            c.refresh_settings_only();
+                            if should_prompt {
+                                c.prompted_update_tag = Some(tag);
+                                c.prompt_update_alert(&info);
+                            }
+                        }
+                        Ok(None) => {
+                            c.model.update_state = UpdateState::UpToDate { checked_at: ts };
+                            c.refresh_settings_only();
+                        }
+                        Err(err) => {
+                            log::write("warn", &format!("update check failed: {err}"));
+                            c.model.update_state = UpdateState::Error(err);
+                            c.refresh_settings_only();
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn prompt_update_alert(&self, info: &UpdateInfo) {
+        let tag = info.tag.clone();
+        let url = info.html_url.clone();
+        let notes = info.notes.clone();
+        let info_for_install = info.clone();
+        run_on_main_async(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let resp: isize = unsafe {
+                let alert_cls = objc2::class!(NSAlert);
+                let raw_alloc: *mut AnyObject = msg_send![alert_cls, alloc];
+                let raw_alert: *mut AnyObject = msg_send![raw_alloc, init];
+                if raw_alert.is_null() {
+                    return;
+                }
+                let alert = Retained::from_raw(raw_alert).unwrap();
+                let msg = NSString::from_str(&format!("发现新版本 NearKey {tag}"));
+                let body = NSString::from_str(&format!(
+                    "当前版本 {}，点击「立即更新并重启」将自动下载、校验 SHA-256、替换应用并重新启动。\n\n{}",
+                    updater::CURRENT_VERSION,
+                    notes
+                ));
+                let _: () = msg_send![&*alert, setMessageText: &*msg];
+                let _: () = msg_send![&*alert, setInformativeText: &*body];
+                let b1 = NSString::from_str("立即更新并重启");
+                let b2 = NSString::from_str("稍后提醒");
+                let b3 = NSString::from_str("查看发布页");
+                let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*b1];
+                let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*b2];
+                let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*b3];
+                let app = NSApplication::sharedApplication(mtm);
+                app.activate();
+                msg_send![&*alert, runModal]
+            };
+            if resp == 1000 {
+                with_coordinator(|c| c.install_update(info_for_install));
+            } else if resp == 1002 {
+                if let Some(ns_url) = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&url))
+                {
+                    let _ = NSWorkspace::sharedWorkspace().openURL(&ns_url);
+                }
+            }
+        });
+    }
+
+    pub fn install_update_if_available(&mut self) {
+        let maybe_info = match &self.model.update_state {
+            UpdateState::Available(info) => Some(info.clone()),
+            _ => None,
+        };
+        if let Some(info) = maybe_info {
+            self.install_update(info);
+        }
+    }
+
+    pub fn install_update(&mut self, info: UpdateInfo) {
+        if matches!(self.model.update_state, UpdateState::Downloading { .. }) {
+            return;
+        }
+        let target_app = match updater::current_bundle_path() {
+            Ok(p) => p,
+            Err(err) => {
+                self.model.update_state = UpdateState::Error(err);
+                self.refresh_settings_only();
+                return;
+            }
+        };
+        let tag = info.tag.clone();
+        self.model.update_state = UpdateState::Downloading {
+            tag: tag.clone(),
+            stage: "正在准备下载…".to_string(),
+        };
+        self.refresh_settings_only();
+
+        std::thread::spawn(move || {
+            let tag_stage = tag.clone();
+            let res = updater::download_and_schedule_install(&info, &target_app, |stage| {
+                let stage_s = stage.to_string();
+                let t = tag_stage.clone();
+                run_on_main_async(move || {
+                    with_coordinator(|c| {
+                        c.model.update_state = UpdateState::Downloading {
+                            tag: t,
+                            stage: stage_s,
+                        };
+                        c.refresh_settings_only();
+                    });
+                });
+            });
+            run_on_main_async(move || {
+                with_coordinator(|c| match res {
+                    Ok(()) => {
+                        c.model.update_state = UpdateState::Downloading {
+                            tag,
+                            stage: "正在退出并替换重启…".to_string(),
+                        };
+                        c.refresh_settings_only();
+                        c.quit();
+                    }
+                    Err(err) => {
+                        log::write("warn", &format!("update install failed: {err}"));
+                        c.model.update_state = UpdateState::Error(err);
+                        c.refresh_settings_only();
+                    }
+                });
+            });
+        });
     }
 
     pub fn quit(&mut self) {

@@ -11,7 +11,8 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSBackingStoreType, NSButton, NSColor, NSControlSize, NSScrollView, NSSecureTextField,
-    NSSlider, NSStackView, NSStepper, NSSwitch, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSSegmentedControl, NSSlider, NSStackView, NSStepper, NSSwitch, NSTextField, NSView, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -191,7 +192,7 @@ fn system_diagnostics_line() -> String {
     } else {
         "Mac"
     };
-    format!("NearKey 0.1.0 (1) · macOS {} ({arch})", ver)
+    format!("NearKey {} (2) · macOS {} ({arch})", crate::updater::CURRENT_VERSION, ver)
 }
 
 fn match_log_filter(ev: &crate::log::ParsedLogEvent, mode: usize) -> bool {
@@ -299,6 +300,14 @@ struct DeviceRowWidgets {
     last_bar_level: i32,
 }
 
+fn format_device_subtitle(name: &str, is_named: bool, rssi: i32) -> String {
+    format!(
+        "{} · {} · {rssi} dBm",
+        ui::device_kind_zh(name, is_named),
+        ui::signal_tier_zh(rssi),
+    )
+}
+
 fn build_device_row(
     mtm: MainThreadMarker,
     target: &NKSettingsTarget,
@@ -316,7 +325,7 @@ fn build_device_row(
         ]),
     );
     let dev_tint = if is_selected {
-        Some(NSColor::controlAccentColor())
+        Some(NSColor::systemGreenColor())
     } else {
         None
     };
@@ -335,20 +344,14 @@ fn build_device_row(
     } else {
         format!("未命名 ({})", &dev.id[..8.min(dev.id.len())])
     };
-    let name_col = ui::vstack(mtm, 1.0);
+    let name_col = ui::vstack(mtm, 1.5);
     let name_label = if is_selected {
         ui::body_semibold(mtm, &name_text)
     } else {
         ui::body_label(mtm, &name_text)
     };
-    let kind_text = if is_selected {
-        "正在感应"
-    } else if dev.is_named {
-        "点击切换监测设备"
-    } else {
-        "未知 BLE 广播设备"
-    };
-    let kind_label = ui::caption_label(mtm, kind_text);
+    let kind_text = format_device_subtitle(&dev.name, dev.is_named, dev.rssi);
+    let kind_label = ui::caption_label(mtm, &kind_text);
     name_col.addArrangedSubview(&name_label);
     name_col.addArrangedSubview(&kind_label);
     row.addArrangedSubview(&name_col);
@@ -358,14 +361,26 @@ fn build_device_row(
     ui::update_signal_bars(&bars, Some(dev.rssi));
     row.addArrangedSubview(&bars_view);
     let dist_label = ui::rssi_badge(mtm, &DistanceEstimate::describe(dev.rssi));
+    let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+        &objc2_foundation::NSArray::from_retained_slice(&[ui::eq_const(
+            &dist_label.widthAnchor(),
+            62.0,
+        )]),
+    );
     row.addArrangedSubview(&dist_label);
 
     let action_btn = ui::capsule_asset_button(
         mtm,
-        if is_selected { "已选择 ✓" } else { "选择" },
+        if is_selected { "监测中" } else { "选择" },
         None,
         Some(target),
         sel!(selectDeviceByTag:),
+    );
+    let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+        &objc2_foundation::NSArray::from_retained_slice(&[ui::eq_const(
+            &action_btn.widthAnchor(),
+            58.0,
+        )]),
     );
     action_btn.setTag(idx as isize);
     action_btn.setEnabled(!is_selected);
@@ -409,7 +424,7 @@ fn update_device_row_in_place(
             subs.objectAtIndex(i).removeFromSuperview();
         }
         let dev_tint = if is_selected {
-            Some(NSColor::controlAccentColor())
+            Some(NSColor::systemGreenColor())
         } else {
             None
         };
@@ -430,14 +445,8 @@ fn update_device_row_in_place(
     };
     ui::set_text_if_changed(&row.name_label, &name_text);
 
-    let kind_text = if is_selected {
-        "正在感应"
-    } else if dev.is_named {
-        "点击切换监测设备"
-    } else {
-        "未知 BLE 广播设备"
-    };
-    ui::set_text_if_changed(&row.kind_label, kind_text);
+    let kind_text = format_device_subtitle(&dev.name, dev.is_named, dev.rssi);
+    ui::set_text_if_changed(&row.kind_label, &kind_text);
 
     let bar_level = ui::signal_level(dev.rssi);
     if row.last_bar_level != bar_level {
@@ -569,8 +578,8 @@ define_class!(
         }
 
         #[unsafe(method(selectPreset:))]
-        fn select_preset(&self, sender: &NSButton) {
-            let preset = match sender.tag() {
+        fn select_preset(&self, sender: &NSSegmentedControl) {
+            let preset = match sender.selectedSegment() {
                 0 => DistancePreset::Near,
                 2 => DistancePreset::Far,
                 _ => DistancePreset::Standard,
@@ -728,8 +737,8 @@ define_class!(
         }
 
         #[unsafe(method(selectLogFilter:))]
-        fn select_log_filter(&self, sender: &NSButton) {
-            let mode = sender.tag().clamp(0, 5) as usize;
+        fn select_log_filter(&self, sender: &NSSegmentedControl) {
+            let mode = sender.selectedSegment().clamp(0, 5) as usize;
             self.ivars().log_filter_mode.set(mode);
             crate::unlock_controller::run_on_main_async(|| {
                 with_coordinator(|c| c.refresh_settings_only());
@@ -787,7 +796,34 @@ define_class!(
 
         #[unsafe(method(copyAboutVersion:))]
         fn copy_about_version(&self, _sender: Option<&AnyObject>) {
-            copy_text_to_clipboard("NearKey 0.1.0 (1)");
+            copy_text_to_clipboard(&format!("NearKey {} (1)", crate::updater::CURRENT_VERSION));
+        }
+
+        #[unsafe(method(checkUpdates:))]
+        fn check_updates(&self, _sender: Option<&AnyObject>) {
+            with_coordinator(|c| c.check_for_updates(true));
+        }
+
+        #[unsafe(method(installUpdate:))]
+        fn install_update(&self, _sender: Option<&AnyObject>) {
+            with_coordinator(Coordinator::install_update_if_available);
+        }
+
+        #[unsafe(method(openUpdateRelease:))]
+        fn open_update_release(&self, _sender: Option<&AnyObject>) {
+            with_coordinator(|c| {
+                let url = match &c.model.update_state {
+                    crate::updater::UpdateState::Available(info) => info.html_url.clone(),
+                    _ => crate::updater::RELEASES_PAGE_URL.to_string(),
+                };
+                open_external_url(&url);
+            });
+        }
+
+        #[unsafe(method(toggleAutoCheckUpdates:))]
+        fn toggle_auto_check_updates(&self, sender: &NSSwitch) {
+            let on = sender.state() != 0;
+            with_coordinator(|c| c.toggle_auto_check_updates(on));
         }
 
         #[unsafe(method(copyAboutSysInfo:))]
@@ -857,7 +893,7 @@ pub struct SettingsWindow {
     hero_dist_label: Retained<NSTextField>,
     overview_zone_bar_slot: Retained<NSView>,
     overview_zone_summary: Retained<NSTextField>,
-    overview_preset_buttons: Vec<Retained<NSButton>>,
+    overview_preset_picker: Retained<NSSegmentedControl>,
     overview_cal_btn: Retained<NSButton>,
     login_item_switch: Retained<NSSwitch>,
     login_item_status: Retained<NSTextField>,
@@ -865,12 +901,19 @@ pub struct SettingsWindow {
     auto_unlock_sub: Retained<NSTextField>,
     auto_unlock_link_btn: Retained<NSButton>,
     // Page 1: 设备
-    clear_device_btn: Retained<NSButton>,
+    current_dev_section: Retained<NSView>,
+    current_dev_badge_slot: Retained<NSView>,
+    current_dev_name: Retained<NSTextField>,
+    current_dev_sub: Retained<NSTextField>,
+    current_dev_bars: [Retained<NSView>; 4],
+    current_dev_dist: Retained<NSTextField>,
+    current_dev_chip_wrap: Retained<NSView>,
+    current_dev_chip_lbl: Retained<NSTextField>,
     toggle_unnamed_btn: Retained<NSButton>,
     device_list_card: Retained<NSStackView>,
     // Page 2: 距离与规则
     zone_bar_slot: Retained<NSView>,
-    rule_preset_buttons: Vec<Retained<NSButton>>,
+    rule_preset_picker: Retained<NSSegmentedControl>,
     unlock_threshold_label: Retained<NSTextField>,
     unlock_slider: Retained<NSSlider>,
     lock_threshold_label: Retained<NSTextField>,
@@ -907,13 +950,25 @@ pub struct SettingsWindow {
     log_stat_locks: Retained<NSTextField>,
     log_stat_auto: Retained<NSTextField>,
     log_stat_unlocks: Retained<NSTextField>,
-    log_filter_buttons: Vec<Retained<NSButton>>,
+    log_filter_picker: Retained<NSSegmentedControl>,
     log_mode_btn: Retained<NSButton>,
     log_timeline_card: Retained<NSView>,
     log_timeline_stack: Retained<NSStackView>,
     log_raw_card: Retained<NSView>,
     log_text_label: Retained<NSTextField>,
     log_meta_label: Retained<NSTextField>,
+    // Page 6: 关于（软件更新）
+    update_icon_slot: Retained<NSView>,
+    update_title_label: Retained<NSTextField>,
+    update_sub_label: Retained<NSTextField>,
+    update_check_btn: Retained<NSButton>,
+    update_install_wrap: Retained<NSView>,
+    update_install_btn: Retained<NSButton>,
+    update_release_btn: Retained<NSButton>,
+    update_auto_switch: Retained<NSSwitch>,
+    update_notes_wrap: Retained<NSView>,
+    update_notes_label: Retained<NSTextField>,
+    last_update_icon_kind: Cell<u8>,
     // Diff keys
     last_active_tab: Cell<Option<usize>>,
     last_hero_key: RefCell<(Presence, bool, String, bool)>,
@@ -924,6 +979,8 @@ pub struct SettingsWindow {
     last_distance_zone_key: RefCell<(i32, i32, Option<i32>)>,
     last_overview_presets: RefCell<Option<[bool; 3]>>,
     last_rule_presets: RefCell<Option<[bool; 3]>>,
+    last_current_dev_key: RefCell<(String, bool, i32)>,
+    last_current_dev_bar_level: Cell<i32>,
     device_rows: RefCell<Vec<DeviceRowWidgets>>,
     last_device_signature: RefCell<String>,
     last_log_refresh_at: RefCell<Option<std::time::Instant>>,
@@ -1003,7 +1060,10 @@ impl SettingsWindow {
         brand.addArrangedSubview(&brand_icon);
         let brand_text = ui::vstack(mtm, 0.0);
         brand_text.addArrangedSubview(&ui::body_semibold(mtm, "NearKey"));
-        brand_text.addArrangedSubview(&ui::caption_label(mtm, "近钥 · 0.1.0"));
+        brand_text.addArrangedSubview(&ui::caption_label(
+            mtm,
+            &format!("近钥 · {}", crate::updater::CURRENT_VERSION),
+        ));
         brand.addArrangedSubview(&brand_text);
         let brand_wrap = ui::inset_box(mtm, &brand, 0.0, 6.0, 12.0, 6.0);
         side_stack.addArrangedSubview(&brand_wrap);
@@ -1272,25 +1332,14 @@ impl SettingsWindow {
         ui::add_card_row(mtm, &ov_zone_stack, false, &ov_zone_box);
 
         let ov_preset_row = ui::hstack(mtm, 8.0);
-        let mut overview_preset_buttons = Vec::new();
-        for (idx, preset) in DistancePreset::ALL.iter().enumerate() {
-            let short = match preset {
-                DistancePreset::Near => "近 · 1 m",
-                DistancePreset::Standard => "中 · 3 m",
-                DistancePreset::Far => "远 · 5 m",
-            };
-            let btn = ui::preset_button(
-                mtm,
-                short,
-                idx as isize,
-                idx == 1,
-                Some(&target),
-                sel!(selectPreset:),
-            );
-            overview_preset_buttons.push(btn);
-        }
-        let ov_seg_bar = ui::segmented_pill_bar(mtm, &overview_preset_buttons);
-        ov_preset_row.addArrangedSubview(&ov_seg_bar);
+        let overview_preset_picker = ui::glass_segmented_picker(
+            mtm,
+            &["近 · 1 m", "中 · 3 m", "远 · 5 m"],
+            Some(1),
+            Some(&target),
+            sel!(selectPreset:),
+        );
+        ov_preset_row.addArrangedSubview(&overview_preset_picker);
         ov_preset_row.addArrangedSubview(&ui::spacer(mtm));
         let overview_cal_btn = ui::capsule_asset_button(
             mtm,
@@ -1350,22 +1399,83 @@ impl SettingsWindow {
         page0.addArrangedSubview(&gen_card);
         ui::pin_full_width(&gen_card, &page0);
 
-        // ===== Page 1: 设备 =====
+        // ===== Page 1: 设备 (macOS System Settings–style: 当前监测 + 附近设备) =====
         let page1 = ui::vstack(mtm, 10.0);
+
+        // Selected device pinned card (hidden when no device selected)
+        let current_dev_section = ui::vstack(mtm, 6.0);
+        let cur_hdr_actions = ui::hstack(mtm, 6.0);
+        let clear_device_btn = ui::capsule_asset_button(
+            mtm,
+            "清除选择",
+            None,
+            Some(&target),
+            sel!(clearDevice:),
+        );
+        cur_hdr_actions.addArrangedSubview(&clear_device_btn);
+        let cur_hdr = ui::section_header_row(mtm, "当前监测", Some(&cur_hdr_actions));
+        current_dev_section.addArrangedSubview(&cur_hdr);
+        ui::pin_full_width(&cur_hdr, &current_dev_section);
+
+        let (cur_card, cur_stack) = ui::grouped_card(mtm);
+        let cur_row = ui::hstack(mtm, 12.0);
+        let current_dev_badge_slot = NSView::new(mtm);
+        current_dev_badge_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                ui::eq_const(&current_dev_badge_slot.widthAnchor(), 44.0),
+                ui::eq_const(&current_dev_badge_slot.heightAnchor(), 44.0),
+            ]),
+        );
+        cur_row.addArrangedSubview(&current_dev_badge_slot);
+        let cur_text = ui::vstack(mtm, 2.0);
+        let current_dev_name = ui::body_semibold(mtm, "未选择设备");
+        let current_dev_sub = ui::caption_label(mtm, "等待设备广播…");
+        cur_text.addArrangedSubview(&current_dev_name);
+        cur_text.addArrangedSubview(&current_dev_sub);
+        cur_row.addArrangedSubview(&cur_text);
+        cur_row.addArrangedSubview(&ui::spacer(mtm));
+
+        let (cur_bars_view, current_dev_bars) = ui::reusable_signal_bars(mtm);
+        cur_row.addArrangedSubview(&cur_bars_view);
+        let current_dev_dist = ui::rssi_badge(mtm, "—");
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[ui::eq_const(
+                &current_dev_dist.widthAnchor(),
+                62.0,
+            )]),
+        );
+        cur_row.addArrangedSubview(&current_dev_dist);
+        let (current_dev_chip_wrap, current_dev_chip_lbl) =
+            ui::status_chip(mtm, "监测中 ✓", &NSColor::systemGreenColor());
+        cur_row.addArrangedSubview(&current_dev_chip_wrap);
+        let cur_wrap = ui::inset_box(mtm, &cur_row, 10.0, 14.0, 10.0, 14.0);
+        cur_stack.addArrangedSubview(&cur_wrap);
+        ui::pin_full_width(&cur_wrap, &cur_stack);
+        current_dev_section.addArrangedSubview(&cur_card);
+        ui::pin_full_width(&cur_card, &current_dev_section);
+        page1.addArrangedSubview(&current_dev_section);
+        ui::pin_full_width(&current_dev_section, &page1);
+
+        // Nearby devices list card
         let dev_actions = ui::hstack(mtm, 6.0);
-        let clear_device_btn = ui::button(mtm, "清除选择", Some(&target), sel!(clearDevice:));
-        clear_device_btn.setControlSize(NSControlSize::Small);
-        let toggle_unnamed_btn = ui::button(mtm, "显示未命名设备", Some(&target), sel!(toggleShowUnnamed:));
-        toggle_unnamed_btn.setControlSize(NSControlSize::Small);
-        dev_actions.addArrangedSubview(&clear_device_btn);
+        let toggle_unnamed_btn = ui::capsule_asset_button(
+            mtm,
+            "显示未命名",
+            None,
+            Some(&target),
+            sel!(toggleShowUnnamed:),
+        );
         dev_actions.addArrangedSubview(&toggle_unnamed_btn);
-        let dev_hdr = ui::section_header_row(mtm, "附近蓝牙设备", Some(&dev_actions));
+        let dev_hdr = ui::section_header_row(mtm, "附近其他设备", Some(&dev_actions));
         page1.addArrangedSubview(&dev_hdr);
         ui::pin_full_width(&dev_hdr, &page1);
 
         let (dev_list_container, device_list_card) = ui::grouped_card(mtm);
         page1.addArrangedSubview(&dev_list_container);
         ui::pin_full_width(&dev_list_container, &page1);
+        let current_dev_section: Retained<NSView> =
+            unsafe { Retained::cast_unchecked::<NSView>(current_dev_section) };
 
         // ===== Page 2: 距离与规则 =====
         let page2 = ui::vstack(mtm, 10.0);
@@ -1399,20 +1509,15 @@ impl SettingsWindow {
         ui::add_card_row(mtm, &zone_stack, false, &zone_box);
 
         let preset_row = ui::hstack(mtm, 8.0);
-        let mut rule_preset_buttons = Vec::new();
-        for (idx, preset) in DistancePreset::ALL.iter().enumerate() {
-            let btn = ui::preset_button(
-                mtm,
-                preset.title(),
-                idx as isize,
-                idx == 1,
-                Some(&target),
-                sel!(selectPreset:),
-            );
-            rule_preset_buttons.push(btn);
-        }
-        let rule_seg_bar = ui::segmented_pill_bar(mtm, &rule_preset_buttons);
-        preset_row.addArrangedSubview(&rule_seg_bar);
+        let rule_labels: Vec<&str> = DistancePreset::ALL.iter().map(|p| p.title()).collect();
+        let rule_preset_picker = ui::glass_segmented_picker(
+            mtm,
+            &rule_labels,
+            Some(1),
+            Some(&target),
+            sel!(selectPreset:),
+        );
+        preset_row.addArrangedSubview(&rule_preset_picker);
         preset_row.addArrangedSubview(&ui::spacer(mtm));
         ui::add_card_row(mtm, &zone_stack, true, &preset_row);
         page2.addArrangedSubview(&zone_card);
@@ -1762,21 +1867,15 @@ impl SettingsWindow {
         page5.addArrangedSubview(&log_kpi_card);
         ui::pin_full_width(&log_kpi_card, &page5);
 
-        // Filter capsule bar + view mode / utility actions
-        let log_filter_labels = ["关键", "锁屏", "解锁", "接近", "权限", "全部"];
-        let mut log_filter_buttons = Vec::new();
-        for (idx, title) in log_filter_labels.iter().enumerate() {
-            let b = ui::preset_button(
-                mtm,
-                title,
-                idx as isize,
-                idx == 0,
-                Some(&target),
-                sel!(selectLogFilter:),
-            );
-            log_filter_buttons.push(b);
-        }
-        let log_seg = ui::segmented_pill_bar(mtm, &log_filter_buttons);
+        // Native Liquid Glass filter picker + utility actions
+        let log_filter_picker = ui::glass_segmented_picker(
+            mtm,
+            &["关键", "锁屏", "解锁", "接近", "权限", "全部"],
+            Some(0),
+            Some(&target),
+            sel!(selectLogFilter:),
+        );
+        let log_seg = log_filter_picker.clone();
 
         let log_tools = ui::hstack(mtm, 6.0);
         let log_mode_btn = ui::capsule_asset_button(
@@ -1887,7 +1986,7 @@ impl SettingsWindow {
 
         let ver_btn = ui::capsule_asset_button(
             mtm,
-            "Version 0.1.0 (1)  ·  点击复制",
+            &format!("Version {} (2)  ·  点击复制", crate::updater::CURRENT_VERSION),
             None,
             Some(&target),
             sel!(copyAboutVersion:),
@@ -1908,6 +2007,110 @@ impl SettingsWindow {
         let about_hero_wrap = ui::inset_box(mtm, &about_hero, 6.0, 10.0, 4.0, 10.0);
         page6.addArrangedSubview(&about_hero_wrap);
         ui::pin_full_width(&about_hero_wrap, &page6);
+
+        // Update checker card (placed right below hero for instant visibility)
+        let update_hdr = ui::section_header_row(mtm, "软件更新", None);
+        page6.addArrangedSubview(&update_hdr);
+        ui::pin_full_width(&update_hdr, &page6);
+        let (update_card, update_stack) = ui::grouped_card(mtm);
+        let upd_row = ui::hstack(mtm, 12.0);
+        let update_icon_slot = NSView::new(mtm);
+        update_icon_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                ui::eq_const(&update_icon_slot.widthAnchor(), 32.0),
+                ui::eq_const(&update_icon_slot.heightAnchor(), 32.0),
+            ]),
+        );
+        let init_upd_icon = ui::sf_icon(
+            mtm,
+            "arrow.triangle.2.circlepath.circle.fill",
+            22.0,
+            &NSColor::systemBlueColor(),
+        );
+        update_icon_slot.addSubview(&init_upd_icon);
+        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+            &objc2_foundation::NSArray::from_retained_slice(&[
+                init_upd_icon.centerXAnchor().constraintEqualToAnchor(&update_icon_slot.centerXAnchor()),
+                init_upd_icon.centerYAnchor().constraintEqualToAnchor(&update_icon_slot.centerYAnchor()),
+            ]),
+        );
+        upd_row.addArrangedSubview(&update_icon_slot);
+
+        let upd_text = ui::vstack(mtm, 1.5);
+        let update_title_label = ui::body_semibold(mtm, &format!("NearKey {}", crate::updater::CURRENT_VERSION));
+        let update_sub_label = ui::caption_label(mtm, "点击右侧按钮检查 GitHub Releases 最新版本");
+        upd_text.addArrangedSubview(&update_title_label);
+        upd_text.addArrangedSubview(&update_sub_label);
+        upd_row.addArrangedSubview(&upd_text);
+        upd_row.addArrangedSubview(&ui::spacer(mtm));
+
+        let upd_btns = ui::hstack(mtm, 6.0);
+        let update_release_btn = ui::capsule_asset_button(
+            mtm,
+            "发布页 ↗",
+            None,
+            Some(&target),
+            sel!(openUpdateRelease:),
+        );
+        update_release_btn.setHidden(true);
+        let update_check_btn = ui::capsule_asset_button(
+            mtm,
+            "检查更新",
+            None,
+            Some(&target),
+            sel!(checkUpdates:),
+        );
+        let upd_install_tint = ui::with_alpha(&NSColor::systemBlueColor(), 0.88);
+        let upd_install_pill = ui::glass_capsule_button(
+            mtm,
+            "更新并重启",
+            Some("arrow.down.circle.fill"),
+            Some(&upd_install_tint),
+            None,
+            &NSColor::whiteColor(),
+            26.0,
+            13.0,
+            11.0,
+            &ui::semibold_font(11.5),
+            Some(&target),
+            sel!(installUpdate:),
+        );
+        let update_install_wrap = upd_install_pill.view;
+        let update_install_btn = upd_install_pill.button;
+        update_install_wrap.setHidden(true);
+        upd_btns.addArrangedSubview(&update_release_btn);
+        upd_btns.addArrangedSubview(&update_install_wrap);
+        upd_btns.addArrangedSubview(&update_check_btn);
+        upd_row.addArrangedSubview(&upd_btns);
+        ui::add_card_row(mtm, &update_stack, false, &upd_row);
+
+        let update_notes_label = ui::caption_label(mtm, "");
+        update_notes_label.setSelectable(true);
+        let update_notes_wrap = ui::inset_box(mtm, &update_notes_label, 0.0, 0.0, 0.0, 0.0);
+        update_notes_wrap.setHidden(true);
+        let notes_row_sep = ui::vstack(mtm, 0.0);
+        ui::add_card_row(mtm, &notes_row_sep, true, &update_notes_wrap);
+        notes_row_sep.setHidden(true);
+        update_stack.addArrangedSubview(&notes_row_sep);
+        ui::pin_full_width(&notes_row_sep, &update_stack);
+
+        let update_auto_switch = ui::switch_control(mtm, true, Some(&target), sel!(toggleAutoCheckUpdates:));
+        ui::add_card_row(
+            mtm,
+            &update_stack,
+            true,
+            &ui::form_row(
+                mtm,
+                "启动时自动检查更新",
+                Some("检测到新版本时弹窗提醒，确认后自动校验、替换并重启"),
+                &update_auto_switch,
+            ),
+        );
+        let update_notes_wrap: Retained<NSView> =
+            unsafe { Retained::cast_unchecked::<NSView>(notes_row_sep) };
+        page6.addArrangedSubview(&update_card);
+        ui::pin_full_width(&update_card, &page6);
 
         // Overview card
         let about_ov_hdr = ui::section_header_row(mtm, "软件简介", None);
@@ -2205,18 +2408,25 @@ impl SettingsWindow {
             hero_dist_label,
             overview_zone_bar_slot,
             overview_zone_summary,
-            overview_preset_buttons,
+            overview_preset_picker,
             overview_cal_btn,
             login_item_switch,
             login_item_status,
             wake_switch,
             auto_unlock_sub,
             auto_unlock_link_btn,
-            clear_device_btn,
+            current_dev_section,
+            current_dev_badge_slot,
+            current_dev_name,
+            current_dev_sub,
+            current_dev_bars,
+            current_dev_dist,
+            current_dev_chip_wrap,
+            current_dev_chip_lbl,
             toggle_unnamed_btn,
             device_list_card,
             zone_bar_slot,
-            rule_preset_buttons,
+            rule_preset_picker,
             unlock_threshold_label,
             unlock_slider,
             lock_threshold_label,
@@ -2250,13 +2460,24 @@ impl SettingsWindow {
             log_stat_locks,
             log_stat_auto,
             log_stat_unlocks,
-            log_filter_buttons,
+            log_filter_picker,
             log_mode_btn,
             log_timeline_card,
             log_timeline_stack,
             log_raw_card,
             log_text_label,
             log_meta_label,
+            update_icon_slot,
+            update_title_label,
+            update_sub_label,
+            update_check_btn,
+            update_install_wrap,
+            update_install_btn,
+            update_release_btn,
+            update_auto_switch,
+            update_notes_wrap,
+            update_notes_label,
+            last_update_icon_kind: Cell::new(0),
             last_active_tab: Cell::new(None),
             last_hero_key: RefCell::new((Presence::Unknown, false, String::new(), false)),
             last_hero_bar_level: Cell::new(-1),
@@ -2266,6 +2487,8 @@ impl SettingsWindow {
             last_distance_zone_key: RefCell::new((i32::MIN, i32::MIN, None)),
             last_overview_presets: RefCell::new(None),
             last_rule_presets: RefCell::new(None),
+            last_current_dev_key: RefCell::new((String::new(), false, -1)),
+            last_current_dev_bar_level: Cell::new(-1),
             device_rows: RefCell::new(Vec::new()),
             last_device_signature: RefCell::new(String::new()),
             last_log_refresh_at: RefCell::new(None),
@@ -2471,9 +2694,8 @@ impl SettingsWindow {
             );
             if *self.last_overview_presets.borrow() != Some(preset_flags) {
                 *self.last_overview_presets.borrow_mut() = Some(preset_flags);
-                for (idx, btn) in self.overview_preset_buttons.iter().enumerate() {
-                    ui::style_preset_button(btn, preset_flags[idx]);
-                }
+                let sel_idx = preset_flags.iter().position(|&v| v);
+                ui::set_segmented_selected(&self.overview_preset_picker, sel_idx);
             }
             let zone_key = (cfg.lock_rssi, cfg.unlock_rssi, model.smoothed_rssi);
             if *self.last_overview_zone_key.borrow() != zone_key {
@@ -2533,13 +2755,79 @@ impl SettingsWindow {
             );
         }
 
-        // ===== Page 1: 设备 (only update when active; reuse rows in-place!) =====
+        // ===== Page 1: 设备 (only update when active; pinned selected card + monotonic nearby list) =====
         if active == 1 {
-            let hide_clear = model.settings.selected_device_id.is_none();
-            if self.clear_device_btn.isHidden() != hide_clear {
-                self.clear_device_btn.setHidden(hide_clear);
+            let sel_id = model.settings.selected_device_id.as_deref();
+            let has_selected = sel_id.is_some();
+            if self.current_dev_section.isHidden() != !has_selected {
+                self.current_dev_section.setHidden(!has_selected);
             }
-            let unnamed_count = model.discovered.iter().filter(|d| !d.is_named).count();
+            if has_selected {
+                let live = sel_id.and_then(|id| model.discovered.iter().find(|d| d.id == id));
+                let sel_name = model.selected_device_name();
+                let is_named = live.map(|d| d.is_named).unwrap_or(true);
+                let live_rssi = live.map(|d| d.rssi).or(model.smoothed_rssi);
+                let (chip_text, chip_tint, state_key) = if model.is_paused {
+                    ("已暂停", NSColor::systemOrangeColor(), 2)
+                } else if live.is_some() {
+                    ("监测中 ✓", NSColor::systemGreenColor(), 1)
+                } else {
+                    ("未广播", NSColor::systemGrayColor(), 0)
+                };
+                let badge_key = (
+                    ui::device_asset_path(sel_name, is_named).to_string(),
+                    is_named,
+                    state_key,
+                );
+                if *self.last_current_dev_key.borrow() != badge_key {
+                    *self.last_current_dev_key.borrow_mut() = badge_key;
+                    let subs = self.current_dev_badge_slot.subviews();
+                    for i in (0..subs.count()).rev() {
+                        subs.objectAtIndex(i).removeFromSuperview();
+                    }
+                    let badge = ui::device_stage_badge(
+                        mtm,
+                        sel_name,
+                        is_named,
+                        44.0,
+                        Some(&chip_tint),
+                    );
+                    self.current_dev_badge_slot.addSubview(&badge);
+                    let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                        &objc2_foundation::NSArray::from_retained_slice(&[
+                            badge.centerXAnchor().constraintEqualToAnchor(&self.current_dev_badge_slot.centerXAnchor()),
+                            badge.centerYAnchor().constraintEqualToAnchor(&self.current_dev_badge_slot.centerYAnchor()),
+                        ]),
+                    );
+                    ui::style_status_chip(
+                        &self.current_dev_chip_wrap,
+                        &self.current_dev_chip_lbl,
+                        chip_text,
+                        &chip_tint,
+                    );
+                }
+                ui::set_text_if_changed(&self.current_dev_name, sel_name);
+                let sub = match live_rssi {
+                    Some(r) => format_device_subtitle(sel_name, is_named, r),
+                    None => format!("{} · 等待设备广播…", ui::device_kind_zh(sel_name, is_named)),
+                };
+                ui::set_text_if_changed(&self.current_dev_sub, &sub);
+                let bar_level = live_rssi.map(ui::signal_level).unwrap_or(-1);
+                if self.last_current_dev_bar_level.get() != bar_level {
+                    self.last_current_dev_bar_level.set(bar_level);
+                    ui::update_signal_bars(&self.current_dev_bars, live_rssi);
+                }
+                let dist_str = live_rssi
+                    .map(DistanceEstimate::describe)
+                    .unwrap_or_else(|| "—".into());
+                ui::set_text_if_changed(&self.current_dev_dist, &dist_str);
+            }
+
+            let unnamed_count = model
+                .discovered
+                .iter()
+                .filter(|d| !d.is_named && sel_id != Some(d.id.as_str()))
+                .count();
             let show_unnamed = self.target.ivars().show_unnamed.get();
             let toggle_title = if show_unnamed {
                 "隐藏未命名设备".to_string()
@@ -2553,11 +2841,7 @@ impl SettingsWindow {
             let filtered: Vec<_> = model
                 .discovered
                 .iter()
-                .filter(|d| {
-                    show_unnamed
-                        || d.is_named
-                        || model.settings.selected_device_id.as_deref() == Some(d.id.as_str())
-                })
+                .filter(|d| sel_id != Some(d.id.as_str()) && (show_unnamed || d.is_named))
                 .take(16)
                 .cloned()
                 .collect();
@@ -2565,7 +2849,7 @@ impl SettingsWindow {
             let sig = format!(
                 "{}:{}:{}",
                 show_unnamed,
-                model.settings.selected_device_id.as_deref().unwrap_or(""),
+                sel_id.unwrap_or(""),
                 filtered
                     .iter()
                     .map(|d| format!("{}:{}:{}", d.id, d.name, d.rssi))
@@ -2591,16 +2875,14 @@ impl SettingsWindow {
                         if model.discovered.is_empty() {
                             "正在扫描附近 BLE 设备，请确认蓝牙已开启…"
                         } else {
-                            "暂未发现有名称的设备，可点击右上角「显示未命名」查看。"
+                            "暂未发现其他有名称的设备，可点击右上角「显示未命名」查看。"
                         },
                     );
                     ui::add_card_row(mtm, &self.device_list_card, false, &empty);
                 } else if rows.len() == filtered.len() {
                     // Fast path: reuse every NSButton, NSBox, NSStackView, and constraint in-place.
                     for (idx, dev) in filtered.iter().enumerate() {
-                        let is_selected =
-                            model.settings.selected_device_id.as_deref() == Some(dev.id.as_str());
-                        update_device_row_in_place(mtm, &mut rows[idx], idx, dev, is_selected);
+                        update_device_row_in_place(mtm, &mut rows[idx], idx, dev, false);
                     }
                 } else {
                     rows.clear();
@@ -2627,9 +2909,7 @@ impl SettingsWindow {
                             self.device_list_card.addArrangedSubview(&sep_wrap);
                             ui::pin_full_width(&sep_wrap, &self.device_list_card);
                         }
-                        let is_selected =
-                            model.settings.selected_device_id.as_deref() == Some(dev.id.as_str());
-                        let w = build_device_row(mtm, &self.target, idx, dev, is_selected);
+                        let w = build_device_row(mtm, &self.target, idx, dev, false);
                         self.device_list_card.addArrangedSubview(&w.row_wrap);
                         ui::pin_full_width(&w.row_wrap, &self.device_list_card);
                         rows.push(w);
@@ -2642,9 +2922,8 @@ impl SettingsWindow {
         if active == 2 {
             if *self.last_rule_presets.borrow() != Some(preset_flags) {
                 *self.last_rule_presets.borrow_mut() = Some(preset_flags);
-                for (idx, btn) in self.rule_preset_buttons.iter().enumerate() {
-                    ui::style_preset_button(btn, preset_flags[idx]);
-                }
+                let sel_idx = preset_flags.iter().position(|&v| v);
+                ui::set_segmented_selected(&self.rule_preset_picker, sel_idx);
             }
             let zone_key = (cfg.lock_rssi, cfg.unlock_rssi, model.smoothed_rssi);
             if *self.last_distance_zone_key.borrow() != zone_key {
@@ -2837,9 +3116,7 @@ impl SettingsWindow {
                 if filter_changed || tab_changed {
                     self.last_log_filter.set(filter_mode);
                     self.last_log_raw_mode.set(raw_mode);
-                    for (idx, btn) in self.log_filter_buttons.iter().enumerate() {
-                        ui::style_preset_button(btn, idx == filter_mode);
-                    }
+                    ui::set_segmented_selected(&self.log_filter_picker, Some(filter_mode));
                     ui::set_button_title_if_changed(
                         &self.log_mode_btn,
                         if raw_mode { "时间线" } else { "原始文本" },
@@ -2929,6 +3206,134 @@ impl SettingsWindow {
                         }
                     }
                 }
+            }
+        }
+
+        // ===== Page 6: 关于（更新检测状态） =====
+        if active == 6 {
+            let auto_state = if model.settings.auto_check_updates { 1 } else { 0 };
+            if self.update_auto_switch.state() != auto_state {
+                self.update_auto_switch.setState(auto_state);
+            }
+            let cur_ver = crate::updater::CURRENT_VERSION;
+            let checked_str = crate::updater::format_checked_at(model.settings.last_update_check_at);
+            let (icon_kind, title, sub, check_enabled, check_title, show_install, show_release, notes_opt) =
+                match &model.update_state {
+                    crate::updater::UpdateState::Idle => (
+                        1_u8,
+                        format!("NearKey {cur_ver}"),
+                        format!("上次检查：{checked_str}"),
+                        true,
+                        "检查更新",
+                        false,
+                        false,
+                        None,
+                    ),
+                    crate::updater::UpdateState::Checking => (
+                        1_u8,
+                        "正在检查更新…".to_string(),
+                        "正在连接 GitHub Releases 获取最新版本信息".to_string(),
+                        false,
+                        "检查中…",
+                        false,
+                        false,
+                        None,
+                    ),
+                    crate::updater::UpdateState::UpToDate { checked_at } => (
+                        2_u8,
+                        "已是最新版本".to_string(),
+                        format!(
+                            "当前版本 {cur_ver} · 上次检查：{}",
+                            crate::updater::format_checked_at(Some(*checked_at))
+                        ),
+                        true,
+                        "重新检查",
+                        false,
+                        false,
+                        None,
+                    ),
+                    crate::updater::UpdateState::Available(info) => (
+                        3_u8,
+                        format!("发现新版本 {}", info.tag),
+                        format!(
+                            "当前 {cur_ver} → 最新 {}{}",
+                            info.version,
+                            if info.published_at.is_empty() {
+                                String::new()
+                            } else {
+                                format!("（发布于 {}）", info.published_at)
+                            }
+                        ),
+                        true,
+                        "重检",
+                        true,
+                        true,
+                        Some(info.notes.clone()),
+                    ),
+                    crate::updater::UpdateState::Downloading { tag, stage } => (
+                        1_u8,
+                        format!("正在更新至 {tag}…"),
+                        stage.clone(),
+                        false,
+                        "更新中…",
+                        false,
+                        true,
+                        None,
+                    ),
+                    crate::updater::UpdateState::Error(err) => (
+                        4_u8,
+                        "更新操作未完成".to_string(),
+                        err.clone(),
+                        true,
+                        "重试",
+                        false,
+                        true,
+                        None,
+                    ),
+                };
+
+            if self.last_update_icon_kind.get() != icon_kind {
+                self.last_update_icon_kind.set(icon_kind);
+                let subs = self.update_icon_slot.subviews();
+                for i in (0..subs.count()).rev() {
+                    subs.objectAtIndex(i).removeFromSuperview();
+                }
+                let (sym, color) = match icon_kind {
+                    2 => ("checkmark.circle.fill", NSColor::systemGreenColor()),
+                    3 => ("arrow.down.circle.fill", NSColor::systemBlueColor()),
+                    4 => ("exclamationmark.triangle.fill", NSColor::systemOrangeColor()),
+                    _ => ("arrow.triangle.2.circlepath.circle.fill", NSColor::systemBlueColor()),
+                };
+                let iv = ui::sf_icon(mtm, sym, 22.0, &color);
+                self.update_icon_slot.addSubview(&iv);
+                let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                    &objc2_foundation::NSArray::from_retained_slice(&[
+                        iv.centerXAnchor().constraintEqualToAnchor(&self.update_icon_slot.centerXAnchor()),
+                        iv.centerYAnchor().constraintEqualToAnchor(&self.update_icon_slot.centerYAnchor()),
+                    ]),
+                );
+            }
+            ui::set_text_if_changed(&self.update_title_label, &title);
+            ui::set_text_if_changed(&self.update_sub_label, &sub);
+            if self.update_check_btn.isEnabled() != check_enabled {
+                self.update_check_btn.setEnabled(check_enabled);
+            }
+            ui::set_button_title_if_changed(&self.update_check_btn, check_title);
+            if self.update_install_wrap.isHidden() != !show_install {
+                self.update_install_wrap.setHidden(!show_install);
+            }
+            if show_install {
+                self.update_install_btn.setEnabled(true);
+            }
+            if self.update_release_btn.isHidden() != !show_release {
+                self.update_release_btn.setHidden(!show_release);
+            }
+            let show_notes = notes_opt.is_some();
+            if self.update_notes_wrap.isHidden() != !show_notes {
+                self.update_notes_wrap.setHidden(!show_notes);
+            }
+            if let Some(n) = notes_opt {
+                ui::set_text_if_changed(&self.update_notes_label, &n);
             }
         }
     }

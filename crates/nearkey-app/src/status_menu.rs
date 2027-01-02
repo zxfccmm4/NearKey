@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSColor, NSControlSize, NSPopover, NSPopoverBehavior, NSStatusBar, NSStatusItem,
+    NSColor, NSPopover, NSPopoverBehavior, NSStatusBar, NSStatusItem,
     NSTextField, NSView, NSViewController,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSRectEdge, NSSize, NSString};
@@ -23,13 +23,30 @@ struct PopoverIvars {
     rssi_label: Retained<NSTextField>,
     dist_label: Retained<NSTextField>,
     event_label: Retained<NSTextField>,
-    pause_btn: Retained<NSButton>,
+    pause_btn: ui::GlassCapsuleButton,
     last_state: RefCell<(Presence, bool, String, bool)>,
     last_bars_level: Cell<i32>,
     last_paused: Cell<Option<bool>>,
     last_status_symbol: RefCell<String>,
     last_status_tip: RefCell<String>,
     popover_ref: RefCell<Option<Retained<NSPopover>>>,
+}
+
+fn sync_popover_appearance(popover: &NSPopover) {
+    // macOS 26/27 menu-bar NSPopovers render on a dark frosted glass shell even in Light mode;
+    // explicitly pin DarkAqua so text, symbols, and Liquid Glass buttons stay high-contrast.
+    let name = NSString::from_str("NSAppearanceNameDarkAqua");
+    unsafe {
+        let cls = objc2::class!(NSAppearance);
+        let app_obj: *mut AnyObject = msg_send![cls, appearanceNamed: &*name];
+        if !app_obj.is_null() {
+            let _: () = msg_send![popover, setAppearance: app_obj];
+            if let Some(vc) = popover.contentViewController() {
+                let v = vc.view();
+                let _: () = msg_send![&*v, setAppearance: app_obj];
+            }
+        }
+    }
 }
 
 define_class!(
@@ -105,6 +122,7 @@ define_class!(
                 return;
             }
             with_coordinator(|c| c.refresh_status_menu_for_open());
+            sync_popover_appearance(pop);
             if let Some(btn) = self.ivars().status_item.button(mtm) {
                 pop.showRelativeToRect_ofView_preferredEdge(
                     btn.bounds(),
@@ -131,7 +149,7 @@ impl StatusMenuController {
 
         let popover = NSPopover::new(mtm);
         popover.setBehavior(NSPopoverBehavior::Transient);
-        popover.setContentSize(NSSize::new(320.0, 228.0));
+        popover.setContentSize(NSSize::new(348.0, 246.0));
 
         let badge_slot = NSView::new(mtm);
         badge_slot.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -158,21 +176,49 @@ impl StatusMenuController {
             ]),
         );
 
-        let presence_label = ui::label(mtm, "等待信号", &ui::bold_font(16.0), &NSColor::labelColor());
-        let device_label = ui::caption_label(mtm, "未选择设备");
+        let fg_primary = NSColor::whiteColor();
+        let fg_secondary = ui::with_alpha(&NSColor::whiteColor(), 0.72);
+        let presence_label = ui::label(mtm, "等待信号", &ui::bold_font(16.5), &fg_primary);
+        let device_label = ui::label(
+            mtm,
+            "未选择设备",
+            &ui::system_font(12.0),
+            &fg_secondary,
+        );
         let rssi_label = ui::rssi_badge(mtm, "—");
-        rssi_label.setFont(Some(&ui::semibold_font(16.0)));
-        rssi_label.setTextColor(Some(&NSColor::labelColor()));
-        let dist_label = ui::caption_label(mtm, "等待测距");
-        let event_label = ui::caption_label(mtm, "最近事件：—");
+        rssi_label.setFont(Some(&ui::mono_font(16.5)));
+        rssi_label.setTextColor(Some(&fg_primary));
+        rssi_label.setContentCompressionResistancePriority_forOrientation(
+            1000.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        let dist_label = ui::label(
+            mtm,
+            "等待测距",
+            &ui::system_font(11.0),
+            &fg_secondary,
+        );
+        dist_label.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+        let event_label = ui::label(
+            mtm,
+            "—",
+            &ui::semibold_font(11.5),
+            &fg_primary,
+        );
 
-        let pause_btn = ui::icon_button(mtm, "暂停监测", "pause.fill", None, sel!(togglePause:));
-        ui::set_capsule_bezel(&pause_btn);
-        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
-            &objc2_foundation::NSArray::from_retained_slice(&[ui::eq_const(
-                &pause_btn.heightAnchor(),
-                32.0,
-            )]),
+        let pause_btn = ui::glass_capsule_button(
+            mtm,
+            "暂停监测",
+            Some("pause.fill"),
+            None,
+            None,
+            &fg_primary,
+            34.0,
+            17.0,
+            11.5,
+            &ui::semibold_font(12.5),
+            None,
+            sel!(togglePause:),
         );
         let target_ivars = PopoverIvars {
             badge_slot: badge_slot.clone(),
@@ -196,8 +242,8 @@ impl StatusMenuController {
             obj
         };
         unsafe {
-            target.ivars().pause_btn.setTarget(Some(&target));
-            target.ivars().pause_btn.setAction(Some(sel!(togglePause:)));
+            target.ivars().pause_btn.button.setTarget(Some(&target));
+            target.ivars().pause_btn.button.setAction(Some(sel!(togglePause:)));
         }
         *target.ivars().popover_ref.borrow_mut() = Some(popover.clone());
 
@@ -223,82 +269,129 @@ impl StatusMenuController {
         root.addArrangedSubview(&header);
         ui::pin_full_width(&header, &root);
 
-        // Quick action row (high-contrast primary Lock + secondary Pause)
+        // Quick action row (blue tinted Liquid Glass Lock + neutral Liquid Glass Pause)
         let btn_row = ui::hstack(mtm, 8.0);
-        let lock_btn =
-            ui::primary_icon_button(mtm, "立即锁定", "lock.fill", Some(&target), sel!(manualLock:));
-        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
-            &objc2_foundation::NSArray::from_retained_slice(&[ui::eq_const(
-                &lock_btn.heightAnchor(),
-                32.0,
-            )]),
+        unsafe {
+            // NSStackViewDistributionFillEqually = 1
+            let _: () = msg_send![&*btn_row, setDistribution: 1_isize];
+        }
+        let lock_tint = ui::with_alpha(&NSColor::systemBlueColor(), 0.84);
+        let lock_pill = ui::glass_capsule_button(
+            mtm,
+            "立即锁定",
+            Some("lock.fill"),
+            Some(&lock_tint),
+            None,
+            &fg_primary,
+            34.0,
+            17.0,
+            11.5,
+            &ui::semibold_font(12.5),
+            Some(&target),
+            sel!(manualLock:),
         );
-        lock_btn.setContentHuggingPriority_forOrientation(
-            1.0,
-            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-        );
-        target.ivars().pause_btn.setContentHuggingPriority_forOrientation(
-            1.0,
-            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-        );
-        btn_row.addArrangedSubview(&lock_btn);
-        btn_row.addArrangedSubview(&target.ivars().pause_btn);
-        let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
-            &objc2_foundation::NSArray::from_retained_slice(&[
-                lock_btn.widthAnchor().constraintEqualToAnchor(&target.ivars().pause_btn.widthAnchor()),
-            ]),
-        );
+        btn_row.addArrangedSubview(&lock_pill.view);
+        btn_row.addArrangedSubview(&target.ivars().pause_btn.view);
         root.addArrangedSubview(&btn_row);
         ui::pin_full_width(&btn_row, &root);
 
-        // Event line framed by subtle hairlines (no redundant nested glass card)
-        let sep_top = ui::separator(mtm);
+        // Event line framed by subtle light hairlines
+        let mk_light_sep = || {
+            let v = NSView::new(mtm);
+            v.setTranslatesAutoresizingMaskIntoConstraints(false);
+            v.setWantsLayer(true);
+            if let Some(layer) = v.layer() {
+                let c = ui::with_alpha(&NSColor::whiteColor(), 0.14);
+                layer.setBackgroundColor(Some(&c.CGColor()));
+            }
+            let _ = objc2_app_kit::NSLayoutConstraint::activateConstraints(
+                &objc2_foundation::NSArray::from_retained_slice(&[ui::eq_const(&v.heightAnchor(), 1.0)]),
+            );
+            v
+        };
+        let sep_top = mk_light_sep();
         root.addArrangedSubview(&sep_top);
         ui::pin_full_width(&sep_top, &root);
 
-        let ev_row = ui::hstack(mtm, 8.0);
-        ev_row.addArrangedSubview(&ui::caption_label(mtm, "最近事件"));
+        let ev_row = ui::hstack(mtm, 6.0);
+        ev_row.addArrangedSubview(&ui::sf_icon(mtm, "clock", 11.0, &fg_secondary));
+        ev_row.addArrangedSubview(&ui::label(
+            mtm,
+            "最近事件",
+            &ui::system_font(11.5),
+            &fg_secondary,
+        ));
         ev_row.addArrangedSubview(&ui::spacer(mtm));
         ev_row.addArrangedSubview(&event_label);
         root.addArrangedSubview(&ev_row);
         ui::pin_full_width(&ev_row, &root);
 
-        let sep_bot = ui::separator(mtm);
+        let sep_bot = mk_light_sep();
         root.addArrangedSubview(&sep_bot);
         ui::pin_full_width(&sep_bot, &root);
 
-        // Clean borderless footer links
-        let footer = ui::hstack(mtm, 12.0);
-        let settings_btn =
-            ui::icon_button(mtm, "设置…", "gearshape", Some(&target), sel!(showSettings:));
-        settings_btn.setBordered(false);
-        settings_btn.setControlSize(NSControlSize::Small);
-        settings_btn.setFont(Some(&ui::system_font(12.0)));
-
-        let wizard_btn = ui::button(mtm, "向导", Some(&target), sel!(showOnboarding:));
-        wizard_btn.setBordered(false);
-        wizard_btn.setControlSize(NSControlSize::Small);
-        wizard_btn.setFont(Some(&ui::system_font(12.0)));
-
-        let quit_btn = ui::button(mtm, "退出", Some(&target), sel!(quitApp:));
-        quit_btn.setBordered(false);
-        quit_btn.setControlSize(NSControlSize::Small);
-        quit_btn.setFont(Some(&ui::system_font(12.0)));
+        // Balanced 3-column Liquid Glass footer capsules (dead-center inline icons)
+        let footer = ui::hstack(mtm, 8.0);
         unsafe {
-            let _: () = msg_send![&*quit_btn, setContentTintColor: &*NSColor::secondaryLabelColor()];
+            // NSStackViewDistributionFillEqually = 1
+            let _: () = msg_send![&*footer, setDistribution: 1_isize];
         }
-
-        footer.addArrangedSubview(&settings_btn);
-        footer.addArrangedSubview(&wizard_btn);
-        footer.addArrangedSubview(&ui::spacer(mtm));
-        footer.addArrangedSubview(&quit_btn);
+        let quit_tint = ui::with_alpha(&NSColor::systemRedColor(), 0.34);
+        let quit_border = ui::with_alpha(&ui::srgb(1.0, 0.55, 0.52, 1.0), 0.32);
+        let quit_fg = ui::srgb(1.0, 0.48, 0.45, 1.0);
+        let settings_pill = ui::glass_capsule_button(
+            mtm,
+            "设置…",
+            Some("gearshape"),
+            None,
+            None,
+            &fg_primary,
+            30.0,
+            15.0,
+            11.0,
+            &ui::semibold_font(11.5),
+            Some(&target),
+            sel!(showSettings:),
+        );
+        let wizard_pill = ui::glass_capsule_button(
+            mtm,
+            "向导",
+            Some("sparkles"),
+            None,
+            None,
+            &fg_primary,
+            30.0,
+            15.0,
+            11.0,
+            &ui::semibold_font(11.5),
+            Some(&target),
+            sel!(showOnboarding:),
+        );
+        let quit_pill = ui::glass_capsule_button(
+            mtm,
+            "退出",
+            Some("power"),
+            Some(&quit_tint),
+            Some(&quit_border),
+            &quit_fg,
+            30.0,
+            15.0,
+            11.0,
+            &ui::semibold_font(11.5),
+            Some(&target),
+            sel!(quitApp:),
+        );
+        footer.addArrangedSubview(&settings_pill.view);
+        footer.addArrangedSubview(&wizard_pill.view);
+        footer.addArrangedSubview(&quit_pill.view);
         root.addArrangedSubview(&footer);
         ui::pin_full_width(&footer, &root);
 
         let vc = NSViewController::new(mtm);
-        let container = ui::inset_box(mtm, &root, 16.0, 16.0, 12.0, 16.0);
+        let container = ui::inset_box(mtm, &root, 16.0, 16.0, 14.0, 16.0);
         vc.setView(&container);
         popover.setContentViewController(Some(&vc));
+        sync_popover_appearance(&popover);
 
         let button_target = {
             let this = mtm.alloc::<NKStatusButtonTarget>().set_ivars(StatusButtonIvars {
@@ -314,7 +407,7 @@ impl StatusMenuController {
                 btn.setTarget(Some(&button_target));
                 btn.setAction(Some(sel!(togglePopover:)));
                 // NSImageLeading = 2
-                let _: () = msg_send![&*btn, setImagePosition: 2_usize];
+                let _: () = msg_send![&*btn, setImagePosition: 7_usize];
             }
         }
 
@@ -424,18 +517,11 @@ impl StatusMenuController {
         ui::set_text_if_changed(&iv.event_label, &model.last_event);
         if iv.last_paused.get() != Some(model.is_paused) {
             iv.last_paused.set(Some(model.is_paused));
-            iv.pause_btn.setTitle(&NSString::from_str(if model.is_paused {
-                "恢复监测"
-            } else {
-                "暂停监测"
-            }));
-            if let Some(img) = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(if model.is_paused { "play.fill" } else { "pause.fill" }),
-                None,
-            ) {
-                img.setTemplate(true);
-                iv.pause_btn.setImage(Some(&img));
-            }
+            iv.pause_btn.set_content(
+                if model.is_paused { "恢复监测" } else { "暂停监测" },
+                Some(if model.is_paused { "play.fill" } else { "pause.fill" }),
+                &NSColor::whiteColor(),
+            );
         }
     }
 }

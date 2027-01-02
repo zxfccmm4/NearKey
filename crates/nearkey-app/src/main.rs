@@ -13,6 +13,7 @@ mod system_actions;
 mod ui_helpers;
 mod unlock_controller;
 mod unlock_target;
+mod updater;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -70,7 +71,7 @@ fn main() {
     }));
 
     if std::env::args().any(|a| a == "--version") {
-        println!("NearKey 0.1.0");
+        println!("NearKey {}", env!("CARGO_PKG_VERSION"));
         return;
     }
 
